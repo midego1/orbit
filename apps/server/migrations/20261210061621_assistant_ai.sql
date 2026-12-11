@@ -18,7 +18,8 @@ CREATE TABLE workspace_ai_settings (
 );
 
 -- `state_json` holds the transcript the model sees, the approval waiting for the user and the tools the user allowed
--- for this conversation. `run_id`/`run_until` lease the one run a conversation may have at a time.
+-- for this conversation. `run_id`/`run_until` lease the one run a conversation may have at a time; `stop_run_id` is
+-- the run that Stop asked to end, which the server that runs it polls.
 CREATE TABLE assistant_conversations (
     id TEXT PRIMARY KEY NOT NULL,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -26,6 +27,7 @@ CREATE TABLE assistant_conversations (
     state_json TEXT NOT NULL,
     run_id TEXT,
     run_until BIGINT,
+    stop_run_id TEXT,
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL,
     expires_at BIGINT NOT NULL

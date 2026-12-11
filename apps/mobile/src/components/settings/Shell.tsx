@@ -44,6 +44,7 @@ export const WORKSPACE_NAV: readonly SettingsNavItem[] = [
   { href: '/settings/file-storage', label: 'File storage', icon: 'cloudConnection' },
   { href: '/settings/github', label: 'GitHub', icon: 'link2' },
   { href: '/settings/api', label: 'API & MCP', icon: 'key' },
+  { href: '/settings/ai', label: 'AI', icon: 'cpu', permission: 'integrations.manage' },
   { href: '/settings/webhooks', label: 'Webhooks', icon: 'global', permission: 'integrations.manage' },
   { href: '/settings/import', label: 'Import', icon: 'import' },
   { href: '/settings/export', label: 'Export', icon: 'documentDownload', permission: 'workspace.export' },

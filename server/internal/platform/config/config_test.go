@@ -186,3 +186,38 @@ func TestInstanceGroups(t *testing.T) {
 		t.Fatal(origins)
 	}
 }
+
+func TestAskAISettings(t *testing.T) {
+	config, err := FromEnvironment(production(map[string]string{"ORBIT_AI_ANTHROPIC_KEY": " sk-ant-test ",
+		"ORBIT_AI_MAX_DAILY_TOKENS": "500000"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.AI.AnthropicKey.Expose() != "sk-ant-test" || config.AI.MaxDailyTokens != 500_000 {
+		t.Fatalf("%+v", config.AI)
+	}
+	for _, value := range []string{"0", "-1", "many"} {
+		_, err := FromEnvironment(production(map[string]string{"ORBIT_AI_MAX_DAILY_TOKENS": value}))
+		if err == nil || err.Error() != "invalid value for ORBIT_AI_MAX_DAILY_TOKENS: "+value {
+			t.Errorf("%s: %v", value, err)
+		}
+	}
+	// a misspelt Ask AI variable is refused, as every other unknown ORBIT_ variable
+	_, err = FromEnvironment(production(map[string]string{"ORBIT_AI_ANTHROPIC_KYE": "x"}))
+	if err == nil || err.Error() != "unknown Orbit environment setting ORBIT_AI_ANTHROPIC_KYE" {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(path, []byte("sk-ant-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config, err = FromEnvironment(production(map[string]string{"ORBIT_AI_ANTHROPIC_KEY_FILE": path}))
+	if err != nil || config.AI.AnthropicKey.Expose() != "sk-ant-file" {
+		t.Fatal(err, config.AI.AnthropicKey.Expose())
+	}
+	_, err = FromEnvironment(production(map[string]string{"ORBIT_AI_ANTHROPIC_KEY": "a", "ORBIT_AI_ANTHROPIC_KEY_FILE": path}))
+	var ambiguous *AmbiguousSecretError
+	if !errors.As(err, &ambiguous) {
+		t.Fatal(err)
+	}
+}

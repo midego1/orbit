@@ -14,7 +14,7 @@ import (
 func init() {
 	register(func(m *Mount) error {
 		tools := mcp.NewTools(mcp.NewCalls(tokenapi.New(m.DB, m.Config.HTTP.PublicOrigin).WithUploads(m.Uploads)))
-		options := assistant.OptionsFromEnv((*[32]byte)(m.Config.AppKey),
+		options := assistant.OptionsFromConfig((*[32]byte)(m.Config.AppKey), m.Config.AI,
 			m.Config.Environment == config.EnvironmentDevelopment)
 		service := assistant.NewService(m.DB, m.Auth, tools, options)
 		assistant.Register(m.Router, service)

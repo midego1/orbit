@@ -17,7 +17,7 @@ These routes use the production API and the database:
 - `/activity` (`/inbox` redirects to it), `/profile`, `/settings`, and `/admin`
 - `/mail` (mailboxes, threads, compose, mail domains): the `mail*` packages in `server/internal` receive mail over SMTP, store it and send it. `server/internal/mailer` sends account email (invitations, registration, recovery).
 
-AI: there is no built-in assistant yet. AI clients use tasks and docs, and read chat, through the scoped MCP endpoint (`/mcp`, see `docs/mcp.md`).
+AI: Ask AI, the built-in assistant, has its server (`server/internal/assistant`), its API for AG-UI clients and the Settings → AI page (a workspace's own Anthropic key, model, daily token limit and usage); its in-app chat is not built yet (`docs/assistant.md`). AI clients also use tasks and docs, and read chat, through the scoped MCP endpoint (`/mcp`, see `docs/mcp.md`).
 
 ## Runtime shape
 

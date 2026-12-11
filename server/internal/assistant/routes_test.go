@@ -307,6 +307,35 @@ func TestConversationBelongsToItsUserAndHasOneRunAtATime(t *testing.T) {
 		if status, _ := f.call(f.member, http.MethodPost, f.path("/conversations"), ""); status != http.StatusConflict {
 			t.Fatalf("a new chat while a run works: %d", status)
 		}
+
+		// Stop reaches a run on another server through the conversation row
+		if stop, err := store.StopRequested(context.Background(), conversationID, "run-a"); err != nil || stop {
+			t.Fatalf("no stop asked yet: %v %v", stop, err)
+		}
+		if status, _ := f.call(f.member, http.MethodPost, f.path("/conversations/"+mine+"/stop"), ""); status != http.StatusNoContent {
+			t.Fatalf("stop: %d", status)
+		}
+		if stop, err := store.StopRequested(context.Background(), conversationID, "run-a"); err != nil || !stop {
+			t.Fatalf("the running run is asked to stop: %v %v", stop, err)
+		}
+		// a checkpoint renews the lease
+		renewed := timestamp.Now().Int64() + 600_000
+		if saved, err := store.Save(context.Background(), found, &found.State, "run-a", false, renewed, timestamp.Now()); !saved || err != nil {
+			t.Fatalf("checkpoint: %v %v", saved, err)
+		}
+		if n := f.count("SELECT COUNT(*) FROM assistant_conversations WHERE id = $1 AND run_until = $2", mine, renewed); n != 1 {
+			t.Fatal("the lease is renewed")
+		}
+		// the next run's lease clears the stop
+		if saved, err := store.Save(context.Background(), found, &found.State, "run-a", true, 0, timestamp.Now()); !saved || err != nil {
+			t.Fatalf("release: %v %v", saved, err)
+		}
+		if ok, err := store.Lease(context.Background(), found, "run-c", until, timestamp.Now()); !ok || err != nil {
+			t.Fatalf("next lease: %v %v", ok, err)
+		}
+		if stop, _ := store.StopRequested(context.Background(), conversationID, "run-c"); stop {
+			t.Fatal("a stop of an earlier run does not stop the next one")
+		}
 	})
 }
 
@@ -549,6 +578,26 @@ func TestPurgeDeletesExpiredConversationsAndThoseOfRemovedMembers(t *testing.T) 
 		if n := f.count("SELECT COUNT(*) FROM assistant_conversations WHERE id = $1", live); n != 0 {
 			t.Fatal("a removed member's conversation is gone")
 		}
+
+		// token usage older than 31 days goes; the last 30 days stay for Settings → AI
+		day := int64(24 * 60 * 60 * 1000)
+		old, recent := id.New(), id.New()
+		for _, row := range []struct {
+			usage id.ID
+			at    int64
+		}{{old, timestamp.Now().Int64() - 32*day}, {recent, timestamp.Now().Int64() - 29*day}} {
+			exec("INSERT INTO assistant_usage (id, workspace_id, user_id, provider, model, created_at) VALUES "+
+				"($1, $2, $3, 'anthropic', 'm', $4)", row.usage, f.workspaceID, f.ownerID, row.at)
+		}
+		if _, err := f.service.PurgeConversations(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if n := f.count("SELECT COUNT(*) FROM assistant_usage WHERE id IN ($1, $2)", old, recent); n != 1 {
+			t.Fatalf("usage rows left %d", n)
+		}
+		if n := f.count("SELECT COUNT(*) FROM assistant_usage WHERE id = $1", recent); n != 1 {
+			t.Fatal("recent usage is kept")
+		}
 	})
 }
 
@@ -625,6 +674,27 @@ func TestApprovalCardsNameWhatAChangeActsOn(t *testing.T) {
 			`{"task_id":"`+missing+`","expected_version":1,"priority":"high"}`)), say("ok")}
 		events = f.ask(f.member, thread, "raise that one")
 		if got := targetsOf(t, events)[0]; got != "Task: Not found or not visible to you: "+missing {
+			t.Fatalf("targets %q", got)
+		}
+		f.resume(f.member, thread, interruptOf(t, events), false)
+
+		// a doc comment is found in its doc's threads
+		doc, err := tools.Call(context.Background(), "create_doc", json.RawMessage(`{"title":"Plan","markdown":"Some text"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pageID := objectOf(doc)["id"].(string)
+		comment, err := tools.Call(context.Background(), "create_doc_comment",
+			json.RawMessage(`{"page_id":"`+pageID+`","body":"Looks good","quote":"Some"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		commentID, threadID := objectOf(comment)["id"].(string), objectOf(comment)["thread_id"].(string)
+		f.provider.steps = []step{use(call("toolu_5", "update_doc_comment",
+			`{"page_id":"`+pageID+`","thread_id":"`+threadID+`","comment_id":"`+commentID+`","body":"Fine"}`)), say("ok")}
+		events = f.ask(f.member, thread, "edit my comment")
+		got = strings.Join(targetsOf(t, events), "\n")
+		if !strings.Contains(got, "“Looks good”") || !strings.Contains(got, "Doc: “Plan”") || strings.Contains(got, "Not found") {
 			t.Fatalf("targets %q", got)
 		}
 	})

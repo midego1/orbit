@@ -210,6 +210,10 @@ func TestAnthropicErrors(t *testing.T) {
 			if strings.Contains(failure.Error(), fakeKey) || strings.Contains(failure.Detail, fakeKey) {
 				t.Fatal("an error never contains the key")
 			}
+			// an error event after message_start may follow billed output; an error by status is not billed
+			if wantBilled := c.name == "error event" || c.name == "stream ends early"; failure.MayBeBilled() != wantBilled {
+				t.Fatalf("billed %v", failure.MayBeBilled())
+			}
 		})
 	}
 }

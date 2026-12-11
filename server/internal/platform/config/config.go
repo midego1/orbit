@@ -72,6 +72,9 @@ const (
 	apnsTopicEnv              = "ORBIT_APNS_TOPIC"
 	fcmServiceAccountEnv      = "ORBIT_FCM_SERVICE_ACCOUNT"
 	fcmServiceAccountFileEnv  = "ORBIT_FCM_SERVICE_ACCOUNT_FILE"
+	aiAnthropicKeyEnv         = "ORBIT_AI_ANTHROPIC_KEY"
+	aiAnthropicKeyFileEnv     = "ORBIT_AI_ANTHROPIC_KEY_FILE"
+	aiMaxDailyTokensEnv       = "ORBIT_AI_MAX_DAILY_TOKENS"
 
 	// Let's Encrypt production.
 	defaultACMEDirectory = "https://acme-v02.api.letsencrypt.org/directory"
@@ -83,9 +86,8 @@ const (
 // The default Docker bridge gateway: every container on the bridge seems to connect from it.
 var dockerGateway = netip.MustParseAddr("172.17.0.1")
 
-// Variables the config does not read: those of scripts and tests, development switches, and Ask AI's (ORBIT_AI_*,
-// read by internal/assistant).
-var ignoredEnvPrefixes = []string{"ORBIT_DEV_", "ORBIT_TEST_", "ORBIT_AI_"}
+// Variables that scripts and tests use, not the server.
+var ignoredEnvPrefixes = []string{"ORBIT_DEV_", "ORBIT_TEST_"}
 
 type Config struct {
 	Environment EnvironmentMode
@@ -104,6 +106,8 @@ type Config struct {
 	APNS *APNSConfig
 	// Native Android pushes (ORBIT_FCM_SERVICE_ACCOUNT); nil when it is not set.
 	FCM *FCMConfig
+	// Ask AI's server-wide settings (ORBIT_AI_*).
+	AI AIConfig
 	// Instance settings from the environment: each one replaces the value saved in Admin.
 	Instance InstanceConfig
 	// ORBIT_UPDATE_CHECK=false.
@@ -398,6 +402,15 @@ type APNSConfig struct {
 
 // FCMConfig is the JSON key of a Google service account of the Firebase project.
 type FCMConfig struct{ ServiceAccount Secret }
+
+// AIConfig is Ask AI's server-wide part. Each workspace normally saves its own Anthropic key in Settings → AI.
+type AIConfig struct {
+	// AnthropicKey (ORBIT_AI_ANTHROPIC_KEY) serves the workspaces without a key of their own; "" for none.
+	AnthropicKey Secret
+	// MaxDailyTokens (ORBIT_AI_MAX_DAILY_TOKENS) caps the daily token limit of a workspace on AnthropicKey; 0 for
+	// the default.
+	MaxDailyTokens uint64
+}
 
 type apnsEnvironment struct{ key, keyID, teamID, topic *string }
 
@@ -708,7 +721,8 @@ func isHTTPOrigin(value string) bool {
 }
 
 func applyEnvironment(config *Config, env map[string]string) error {
-	for _, key := range []string{appKeyEnv, stripeSecretKeyEnv, stripeWebhookSecretEnv, apnsKeyEnv, fcmServiceAccountEnv} {
+	for _, key := range []string{appKeyEnv, stripeSecretKeyEnv, stripeWebhookSecretEnv, apnsKeyEnv, fcmServiceAccountEnv,
+		aiAnthropicKeyEnv} {
 		_, plain := env[key]
 		_, file := env[key+"_FILE"]
 		if plain && file {
@@ -864,6 +878,15 @@ func applyEnvironment(config *Config, env map[string]string) error {
 			if text, err = readSecretFile(key, value); err == nil {
 				config.FCM = &FCMConfig{ServiceAccount: Secret(text)}
 			}
+		case aiAnthropicKeyEnv:
+			config.AI.AnthropicKey = Secret(trimmed)
+		case aiAnthropicKeyFileEnv:
+			var text string
+			if text, err = readSecretFile(key, value); err == nil {
+				config.AI.AnthropicKey = Secret(strings.TrimSpace(text))
+			}
+		case aiMaxDailyTokensEnv:
+			config.AI.MaxDailyTokens, err = parseEnv(key, value, parsePositive[uint64])
 		default:
 			if name, ok := strings.CutPrefix(key, rateLimitsEnvPrefix); ok {
 				if setting := config.RateLimits.setting(asciiLower(name)); setting != nil {
@@ -1080,6 +1103,12 @@ func parseUint[T uint16 | uint32 | uint64](value string) (T, bool) {
 	}
 	parsed, err := strconv.ParseUint(value, 10, bits)
 	return T(parsed), err == nil
+}
+
+// parsePositive is parseUint without 0.
+func parsePositive[T uint16 | uint32 | uint64](value string) (T, bool) {
+	parsed, ok := parseUint[T](value)
+	return parsed, ok && parsed > 0
 }
 
 // parseInt64 parses an optional sign, then ASCII digits.

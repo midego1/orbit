@@ -5,7 +5,7 @@
 //   - model.go, anthropic.go: the provider interface and the Anthropic Messages streaming client.
 //   - engine.go: the run loop (approvals, limits, stopping); prompt.go: what the model is told.
 //   - store.go: conversations, kept for a few hours; settings.go: the sealed key, usage, rate limit.
-//   - agui.go: the AG-UI 1.0 events the panel reads over SSE; routes.go: the HTTP routes.
+//   - agui.go: the AG-UI 1.0 events the client reads over SSE; routes.go: the HTTP routes.
 //
 // docs/assistant.md describes the behavior.
 package assistant
@@ -160,6 +160,8 @@ const (
 type ProviderError struct {
 	Kind   ErrorKind
 	Detail string
+	// Streamed: the error ended a stream that had started, so the request may be billed.
+	Streamed bool
 }
 
 func (e *ProviderError) Error() string {
@@ -184,9 +186,10 @@ func (e *ProviderError) Error() string {
 }
 
 // MayBeBilled reports whether the provider may have billed the request although no usage arrived (it was cut off
-// after it was sent). A refusal by status (bad key, rate limit, bad request) is not billed.
+// after it was sent, or an error event ended a stream that had started). A refusal by status (bad key, rate limit,
+// bad request) is not billed.
 func (e *ProviderError) MayBeBilled() bool {
-	return e.Kind == ErrCancelled || e.Kind == ErrNetwork || e.Kind == ErrProtocol
+	return e.Kind == ErrCancelled || e.Kind == ErrNetwork || e.Kind == ErrProtocol || e.Streamed
 }
 
 func providerError(kind ErrorKind, detail string) *ProviderError {

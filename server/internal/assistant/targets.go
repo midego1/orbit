@@ -172,11 +172,21 @@ func (r *targetResolver) name(ctx context.Context, kind targetKind, target strin
 		}
 		return "Not a member of this workspace: " + target
 	case targetComment:
+		// a doc comment: found in its doc's threads
+		if pageID, _ := args["page_id"].(string); pageID != "" {
+			if comment := findDocComment(r.read(ctx, "list_doc_comments", map[string]any{"page_id": pageID}),
+				target); comment != nil {
+				author, _ := comment["author"].(map[string]any)
+				return joinNonEmpty(": ", stringOf(author, "name"),
+					quoted(truncateChars(strings.TrimSpace(stringOf(comment, "body")), 120)))
+			}
+			break
+		}
 		taskID, _ := args["task_id"].(string)
 		if comments := r.read(ctx, "list_comments", map[string]any{"task_id": taskID}); comments != nil {
 			if comment := findItem(comments, target); comment != nil {
 				author, _ := r.member(ctx, stringOf(comment, "author_id"))
-				return joinNonEmpty(": ", author, quoted(truncateChars(stringOf(comment, "body"), 120)))
+				return joinNonEmpty(": ", author, quoted(truncateChars(strings.TrimSpace(stringOf(comment, "body")), 120)))
 			}
 		}
 	case targetProject:
@@ -278,6 +288,22 @@ func findItem(list map[string]any, target string) map[string]any {
 		object, _ := item.(map[string]any)
 		if object != nil && stringOf(object, "id") == target {
 			return object
+		}
+	}
+	return nil
+}
+
+// findDocComment is the comment target in list_doc_comments' threads; nil when absent or deleted.
+func findDocComment(list map[string]any, target string) map[string]any {
+	threads, _ := list["threads"].([]any)
+	for _, thread := range threads {
+		object, _ := thread.(map[string]any)
+		comments, _ := object["comments"].([]any)
+		for _, comment := range comments {
+			found, _ := comment.(map[string]any)
+			if found != nil && stringOf(found, "id") == target && found["deleted"] != true {
+				return found
+			}
 		}
 	}
 	return nil

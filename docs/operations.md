@@ -51,7 +51,8 @@ Orbit reads its configuration only from environment variables that start with `O
 | `ORBIT_FCM_SERVICE_ACCOUNT` | none (Android pushes off) | The JSON key of a Google service account of the Firebase project, for native Android push notifications. See [Android push notifications (FCM)](#android-push-notifications-fcm). |
 | `ORBIT_FCM_SERVICE_ACCOUNT_FILE` | none | The path of a file that contains the service account key, instead of `ORBIT_FCM_SERVICE_ACCOUNT`. Do not set both. |
 | `ORBIT_AI_ANTHROPIC_KEY` | none | An Anthropic API key for Ask AI in every workspace that has no key of its own (Settings → AI). Not for a multi-tenant server: the limit is per workspace, with no server-wide limit, so with open registration the spend grows with the number of workspaces. Set it only on a single-tenant server. See [Ask AI](assistant.md). |
-| `ORBIT_AI_MAX_DAILY_TOKENS` | `2000000` | The highest daily token limit of a workspace that uses `ORBIT_AI_ANTHROPIC_KEY`. A positive whole number; another value is ignored with a warning. |
+| `ORBIT_AI_ANTHROPIC_KEY_FILE` | none | The path of a file that contains the key, instead of `ORBIT_AI_ANTHROPIC_KEY`. Do not set both. |
+| `ORBIT_AI_MAX_DAILY_TOKENS` | `2000000` | The highest daily token limit of a workspace that uses `ORBIT_AI_ANTHROPIC_KEY`. A positive whole number; Orbit does not start with another value. |
 
 Create the app key once with `openssl rand -base64 32` and keep a copy outside the server. Orbit does not start without it. See [Email, registration and the app key](#email-registration-and-the-app-key).
 

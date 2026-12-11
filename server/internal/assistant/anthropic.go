@@ -43,6 +43,9 @@ const (
 
 var retryDelays = []time.Duration{time.Second, 4 * time.Second}
 
+// maxReportedTokens bounds a token count the provider reports (far above any real request).
+const maxReportedTokens = 1e12
+
 // NewHTTPClient is the client of the model requests: no redirects, because the key goes in a header that a redirect
 // would carry to another host.
 func NewHTTPClient() *http.Client {
@@ -153,10 +156,9 @@ func (a *Anthropic) send(ctx context.Context, body map[string]any, fallbacks boo
 			}
 			return nil, providerError(ErrCancelled, "")
 		case err != nil:
-			if attempt >= len(retryDelays) {
-				return nil, providerError(ErrNetwork, networkDetail(err))
-			}
-			delay = retryDelays[attempt]
+			// Not retried: the request may have reached the provider (and be billed) before the connection broke, and
+			// a retry would be billed again but counted once. ErrNetwork counts as possibly billed.
+			return nil, providerError(ErrNetwork, networkDetail(err))
 		case response.StatusCode >= 200 && response.StatusCode <= 299:
 			return response, nil
 		default:
@@ -405,6 +407,8 @@ type streamState struct {
 	usage           Usage
 	model           string
 	finished        bool
+	// started: message_start arrived, so the provider is working on (and billing) this request
+	started bool
 }
 
 type streamEvent struct {
@@ -441,6 +445,7 @@ func (s *streamState) handle(data string) (string, *ProviderError) {
 	}
 	switch event.Type {
 	case "message_start":
+		s.started = true
 		if event.Message.Model != "" {
 			s.model = event.Message.Model
 		}
@@ -486,18 +491,22 @@ func (s *streamState) handle(data string) (string, *ProviderError) {
 		s.finished = true
 	case "error":
 		message := truncateChars(event.Error.Message, 300)
+		var failure *ProviderError
 		switch event.Error.Type {
 		case "overloaded_error", "api_error":
-			return "", providerError(ErrUnavailable, message)
+			failure = providerError(ErrUnavailable, message)
 		case "rate_limit_error":
-			return "", providerError(ErrRateLimited, "")
+			failure = providerError(ErrRateLimited, "")
 		case "authentication_error":
-			return "", providerError(ErrInvalidKey, "")
+			failure = providerError(ErrInvalidKey, "")
 		case "invalid_request_error":
-			return "", providerError(ErrBadRequest, message)
+			failure = providerError(ErrBadRequest, message)
 		default:
-			return "", providerError(ErrProtocol, message)
+			failure = providerError(ErrProtocol, message)
 		}
+		// an error in the middle of a stream: the output so far may be billed
+		failure.Streamed = s.started
+		return "", failure
 	}
 	// ping, and event types added later
 	return "", nil
@@ -505,7 +514,8 @@ func (s *streamState) handle(data string) (string, *ProviderError) {
 
 func (s *streamState) addUsage(usage map[string]any) {
 	read := func(key string, into *int64) {
-		if value, ok := usage[key].(float64); ok && value >= 0 {
+		// bounded: a float past int64 converts to an undefined value
+		if value, ok := usage[key].(float64); ok && value >= 0 && value <= maxReportedTokens {
 			*into = int64(value)
 		}
 	}

@@ -104,6 +104,16 @@ func pageContext(path string) (string, bool) {
 		route = route[:at]
 	}
 	parts := strings.Split(strings.Trim(route, "/"), "/")
+	// Every segment looks like an id or a route name, so the route that goes into the message is plain words, not
+	// text from a link someone else made.
+	if len(parts) > 6 {
+		return "", false
+	}
+	for _, part := range parts {
+		if part != "" && !isPathID(part) {
+			return "", false
+		}
+	}
 	var description string
 	switch {
 	case len(parts) == 1 && parts[0] == "":

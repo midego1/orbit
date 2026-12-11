@@ -23,7 +23,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +33,7 @@ import (
 	"github.com/coollabsio/orbit/server/internal/audit"
 	"github.com/coollabsio/orbit/server/internal/httpx"
 	"github.com/coollabsio/orbit/server/internal/mcp"
+	"github.com/coollabsio/orbit/server/internal/platform/config"
 	"github.com/coollabsio/orbit/server/internal/platform/db"
 	"github.com/coollabsio/orbit/server/internal/platform/id"
 	"github.com/coollabsio/orbit/server/internal/platform/jsonx"
@@ -47,22 +47,16 @@ const requestID = tokenapi.AssistantRequestID
 
 const maxMessageChars = 8_000
 
-// Environment variables. The config ignores the ORBIT_AI_ and ORBIT_DEV_ prefixes, so this package reads them.
-const (
-	// ServerKeyEnv is the API key of workspaces that have none of their own (optional; single-tenant servers).
-	ServerKeyEnv = "ORBIT_AI_ANTHROPIC_KEY"
-	// MaxDailyTokensEnv caps the daily limit of a workspace that runs on the server's key.
-	MaxDailyTokensEnv = "ORBIT_AI_MAX_DAILY_TOKENS"
-	// DevBaseURLEnv points Ask AI at a stand-in for the Anthropic API, in development only, on a loopback address.
-	DevBaseURLEnv = "ORBIT_DEV_AI_ANTHROPIC_BASE_URL"
-)
+// DevBaseURLEnv points Ask AI at a stand-in for the Anthropic API, in development only, on a loopback address. The
+// config leaves ORBIT_DEV_* variables to the code that uses them.
+const DevBaseURLEnv = "ORBIT_DEV_AI_ANTHROPIC_BASE_URL"
 
 // Options configure the service.
 type Options struct {
 	// AppKey seals the workspaces' API keys; nil: no key can be stored.
 	AppKey *[32]byte
 	// ServerKey is ORBIT_AI_ANTHROPIC_KEY ("" for none).
-	ServerKey string
+	ServerKey config.Secret
 	// ServerKeyMax is ORBIT_AI_MAX_DAILY_TOKENS (DefaultDailyTokenCap without it).
 	ServerKeyMax int64
 	// BaseURL is the Anthropic API (DefaultBaseURL, or a development stand-in).
@@ -72,29 +66,18 @@ type Options struct {
 	NewProvider func(apiKey string) Provider
 }
 
-// OptionsFromEnv reads the ORBIT_AI_* variables. The development base URL counts only in development and when it
-// is an http loopback address.
-func OptionsFromEnv(appKey *[32]byte, development bool) Options {
-	options := Options{AppKey: appKey, ServerKey: strings.TrimSpace(os.Getenv(ServerKeyEnv)),
-		ServerKeyMax: DefaultDailyTokenCap, BaseURL: DefaultBaseURL, Limits: DefaultLimits()}
-	if raw, ok := os.LookupEnv(MaxDailyTokensEnv); ok {
-		if value, ok := parseTokenCount(raw); ok {
-			options.ServerKeyMax = min(value, MaxDailyTokenCap)
-		} else {
-			slog.Warn(MaxDailyTokensEnv+" is not a positive whole number; using the default", "default",
-				DefaultDailyTokenCap)
-		}
+// OptionsFromConfig takes the server's Ask AI settings (config.AIConfig, ORBIT_AI_*). The development base URL
+// (ORBIT_DEV_AI_ANTHROPIC_BASE_URL) counts only in development and when it is an http loopback address.
+func OptionsFromConfig(appKey *[32]byte, ai config.AIConfig, development bool) Options {
+	options := Options{AppKey: appKey, ServerKey: ai.AnthropicKey, ServerKeyMax: DefaultDailyTokenCap,
+		BaseURL: DefaultBaseURL, Limits: DefaultLimits()}
+	if ai.MaxDailyTokens > 0 {
+		options.ServerKeyMax = int64(min(ai.MaxDailyTokens, uint64(MaxDailyTokenCap)))
 	}
 	if raw := os.Getenv(DevBaseURLEnv); raw != "" && development && isLoopbackURL(raw) {
 		options.BaseURL = raw
 	}
 	return options
-}
-
-func parseTokenCount(raw string) (int64, bool) {
-	cleaned := strings.NewReplacer("_", "", ",", "").Replace(strings.TrimSpace(raw))
-	value, err := strconv.ParseInt(cleaned, 10, 64)
-	return value, err == nil && value > 0
 }
 
 // isLoopbackURL: a stand-in for the Anthropic API on this machine: http, a loopback host, no user info, query or
@@ -207,7 +190,7 @@ func (s *Service) member(c *httpx.Ctx) (*member, error) {
 type keyState struct {
 	ready bool
 	key   string
-	// word is the setup state the panel shows: ready, no_key or no_app_key.
+	// word is the setup state the client shows: ready, no_key or no_app_key.
 	word string
 }
 
@@ -224,7 +207,7 @@ func (s *Service) resolveKey(workspaceID id.ID, settings *AISettings) keyState {
 		return keyState{ready: true, key: key, word: "ready"}
 	}
 	if s.options.ServerKey != "" {
-		return keyState{ready: true, key: s.options.ServerKey, word: "ready"}
+		return keyState{ready: true, key: s.options.ServerKey.Expose(), word: "ready"}
 	}
 	return keyState{word: "no_key"}
 }
@@ -332,6 +315,10 @@ func (s *Service) stop(c *httpx.Ctx) error {
 	if active != nil {
 		active.cancel()
 	}
+	// a run on another server of the database sees this within stopPollInterval
+	if err := s.store.RequestStop(c.Context(), m.workspaceID, conversationID); err != nil {
+		return unavailable(err)
+	}
 	return c.NoContent()
 }
 
@@ -367,7 +354,7 @@ func (in *runInput) contextValue(description string) (string, bool) {
 	return "", false
 }
 
-// followAlong is the panel's Follow along switch, sent with every run (default on, as in the panel).
+// followAlong is the client's Follow along switch, sent with every run (default on, as in the client).
 func (in *runInput) followAlong() bool {
 	value, ok := in.contextValue("followAlong")
 	return !ok || value != "off"
@@ -477,6 +464,10 @@ func notice(c *httpx.Ctx, threadID, runID, text, errorMessage, errorCode string)
 }
 
 func (s *Service) run(c *httpx.Ctx) error {
+	m, err := s.member(c)
+	if err != nil {
+		return err
+	}
 	body, err := io.ReadAll(c.R.Body)
 	if err != nil {
 		var tooLarge *http.MaxBytesError
@@ -489,10 +480,6 @@ func (s *Service) run(c *httpx.Ctx) error {
 	var in runInput
 	if err := json.Unmarshal(body, &in); err != nil {
 		return httpx.NewError(http.StatusBadRequest, "invalid_request", "Invalid request", "The body is not JSON.")
-	}
-	m, err := s.member(c)
-	if err != nil {
-		return err
 	}
 	ctx := c.Context()
 	now := timestamp.Now()
@@ -527,14 +514,14 @@ func (s *Service) run(c *httpx.Ctx) error {
 			return notice(c, in.ThreadID, in.RunID, "This conversation is full. Start a new chat.", "", "")
 		}
 	}
-	leaseUntil := now.Int64() + s.options.Limits.RunTime.Milliseconds() + 60_000
+	leaseEnd := leaseUntil(now, s.options.Limits)
 	// The previous run saves right before its response ends: wait a moment for its lease before refusing.
 	leased := false
 	for attempt := 0; attempt < 10 && !leased; attempt++ {
 		if attempt > 0 && !sleepCtx(ctx, 300*time.Millisecond) {
 			return nil
 		}
-		if leased, err = s.store.Lease(ctx, current, in.RunID, leaseUntil, timestamp.Now()); err != nil {
+		if leased, err = s.store.Lease(ctx, current, in.RunID, leaseEnd, timestamp.Now()); err != nil {
 			return unavailable(err)
 		}
 	}
@@ -543,7 +530,7 @@ func (s *Service) run(c *httpx.Ctx) error {
 	}
 	keep := context.WithoutCancel(ctx)
 	release := func(state *ConversationState) {
-		if _, err := s.store.Save(keep, current, state, in.RunID, true, timestamp.Now()); err != nil {
+		if _, err := s.store.Save(keep, current, state, in.RunID, true, 0, timestamp.Now()); err != nil {
 			slog.Warn("assistant conversation could not be saved", "error", err)
 		}
 	}
@@ -591,12 +578,19 @@ func (s *Service) run(c *httpx.Ctx) error {
 		defer close(keepAliveDone)
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
+		// Stop on another server: it marks the conversation, and this run polls the mark
+		poll := time.NewTicker(stopPollInterval)
+		defer poll.Stop()
 		for {
 			select {
 			case <-stopKeepAlive:
 				return
 			case <-ticker.C:
 				stream.write(": keep-alive\n\n")
+			case <-poll.C:
+				if stop, err := s.store.StopRequested(runCtx, current.ID, in.RunID); err == nil && stop {
+					cancel()
+				}
 			}
 		}
 	}()
@@ -627,10 +621,26 @@ func (s *Service) run(c *httpx.Ctx) error {
 	return nil
 }
 
-// PurgeConversations deletes the conversations that expired and those of users who left their workspace (the
-// assistant.purge job runs it every hour).
+// PurgeConversations deletes the conversations that expired, those of users who left their workspace, and token usage
+// rows older than 31 days (the assistant.purge job runs it every hour). It returns how many conversations it deleted.
 func (s *Service) PurgeConversations(ctx context.Context) (int64, error) {
-	return s.store.PurgeExpired(ctx, timestamp.Now())
+	now := timestamp.Now()
+	deleted, err := s.store.PurgeExpired(ctx, now)
+	if err != nil {
+		return deleted, err
+	}
+	// token usage past what Settings → AI shows (counts only, no content)
+	_, err = s.store.PurgeUsage(ctx, now)
+	return deleted, err
+}
+
+// stopPollInterval is how often a run checks whether Stop was asked on another server.
+const stopPollInterval = 2 * time.Second
+
+// leaseUntil is the end of a run's lease taken or renewed at now: the run's time limit and a margin for its last
+// save. Each checkpoint renews it, so a run that is still working keeps its conversation.
+func leaseUntil(now timestamp.Millis, limits Limits) int64 {
+	return now.Int64() + limits.RunTime.Milliseconds() + 60_000
 }
 
 // activeRun is a run on this server, for Stop.
@@ -779,7 +789,9 @@ func (h *dbHooks) AuditChange(ctx context.Context, tool, outcome string) {
 }
 
 func (h *dbHooks) Checkpoint(ctx context.Context, state *ConversationState) bool {
-	saved, err := h.service.store.Save(ctx, h.conversation, state, h.runID, false, timestamp.Now())
+	now := timestamp.Now()
+	saved, err := h.service.store.Save(ctx, h.conversation, state, h.runID, false, leaseUntil(now,
+		h.service.options.Limits), now)
 	if err != nil {
 		slog.Warn("assistant conversation could not be saved", "error", err)
 		return false
@@ -1007,6 +1019,10 @@ func (s *Service) removeKey(c *httpx.Ctx) error {
 
 // testKey checks a key (the one typed in, else the stored one) with the free model list request.
 func (s *Service) testKey(c *httpx.Ctx) error {
+	m, err := s.manager(c)
+	if err != nil {
+		return err
+	}
 	var body testBody
 	raw, err := io.ReadAll(c.R.Body)
 	if err != nil {
@@ -1016,10 +1032,6 @@ func (s *Service) testKey(c *httpx.Ctx) error {
 		if err := httpx.DecodeStrict(raw, &body); err != nil {
 			return httpx.NewError(http.StatusBadRequest, "invalid_request", "Invalid request", "The body is not valid.")
 		}
-	}
-	m, err := s.manager(c)
-	if err != nil {
-		return err
 	}
 	var key string
 	if body.APIKey != nil && strings.TrimSpace(*body.APIKey) != "" {

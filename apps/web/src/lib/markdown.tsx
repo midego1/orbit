@@ -3,7 +3,7 @@
 // mentionify -> linkify. Custom regex parser, zero dependencies. Shared by
 // message content and embed cards.
 import { Fragment } from 'react'
-import { IMAGE_PROXY_PATH, proxiedImageUrl } from '@orbit/editor/outsideUrl'
+import { proxiedImageUrl } from '@orbit/editor/outsideUrl'
 import { appNavigate, internalPath } from './navigateBridge'
 import { CodeBlock } from '@/components/common/CodeBlock'
 import { EmojiShortcode } from '@/components/common/Emoji'
@@ -189,37 +189,7 @@ export const EMOJI_SHORTCODES: Record<string, string> = {
  * `chat`: the rules of Discord, where `__text__` is underline and `||text||` is a spoiler. Without it `__text__` is
  * bold, as in standard markdown, and `||` is text (`a || b` in a task is code, not a secret).
  */
-export type MarkdownOptions = {
-  chat?: boolean
-  /** Text a model wrote (Ask AI): an image from another origin is not loaded, not even through Orbit's image proxy
-   * (its address could carry data out); its alt text and address show as plain text instead. A link to another
-   * origin shows its full address, and a Mermaid block stays code (drawing it can load images). */
-  noExternalImages?: boolean
-}
-
-/** Whether model text may load `src`: an image of this app's own origin that names no other address. Orbit's image
- * proxy (`/api/v1/image?u=…`) is on this origin but fetches the address it is given, so it counts as outside. */
-function sameOriginImage(src: string): boolean {
-  const origin = globalThis.location?.origin
-  if (!origin) return false
-  try {
-    const url = new URL(src, origin)
-    if (url.origin !== origin) return false
-    let path: string
-    let query: string
-    try {
-      path = decodeURIComponent(url.pathname)
-      query = decodeURIComponent(url.search)
-    } catch {
-      return false
-    }
-    // the path as the server routes it: decoded (`/api/v1/%69mage`), repeated slashes as one (`/api//v1/image`)
-    if (path.replace(/\/{2,}/g, '/').toLowerCase().startsWith(IMAGE_PROXY_PATH)) return false
-    return !/\/\/|%2f/i.test(query)
-  } catch {
-    return false
-  }
-}
+export type MarkdownOptions = { chat?: boolean }
 
 /**
  * Inline markdown. A backslash before an ASCII punctuation character is an escape, as in standard markdown: the
@@ -271,13 +241,9 @@ export function renderMarkdownText(text: string, keyPrefix: string, mentionToken
       const src = markdownImage?.[2] || htmlSource
       const alt = markdownImage?.[1] ?? htmlAlt ?? 'Image'
       // An image of another server loads through Orbit, so that server does not learn who read the text (a tracking pixel).
-      if (src && /^https?:\/\//i.test(src) && options.noExternalImages && !sameOriginImage(src)) {
-        parts.push(<span key={key} className="break-all text-muted-foreground" data-blocked-image="">{`[image not loaded: ${alt} – ${src}]`}</span>)
-      } else {
-        parts.push(src && /^https?:\/\//i.test(src)
-          ? <img key={key} src={proxiedImageUrl(src, window.location.origin)} alt={alt} loading="lazy" className="my-2 block h-auto max-w-full rounded-md" />
-          : token)
-      }
+      parts.push(src && /^https?:\/\//i.test(src)
+        ? <img key={key} src={proxiedImageUrl(src, window.location.origin)} alt={alt} loading="lazy" className="my-2 block h-auto max-w-full rounded-md" />
+        : token)
     } else if (token.startsWith('[')) {
       const linkMatch = token.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/)
       if (linkMatch) {
@@ -287,15 +253,6 @@ export function renderMarkdownText(text: string, keyPrefix: string, mentionToken
         parts.push(
           path ? (
             <InternalLink key={key} url={linkMatch[2]} path={path}>{label}</InternalLink>
-          ) : options.noExternalImages ? (
-            // model text: the address a click opens is always visible
-            <Fragment key={key}>
-              {label} (
-              <a href={safeHref(linkMatch[2])} target="_blank" rel="noopener noreferrer" className="break-all text-primary hover:underline">
-                {linkMatch[2]}
-              </a>
-              )
-            </Fragment>
           ) : (
             <a key={key} href={safeHref(linkMatch[2])} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
               {label}
@@ -422,7 +379,7 @@ export function renderMarkdownBlocks(text: string, keyPrefix: string, mentionTok
         if (i < lines.length) i += 1
       }
 
-      blocks.push(<CodeBlock key={`${keyPrefix}-code-${i}`} code={codeLines.join('\n')} language={language} diagrams={!options.noExternalImages} />)
+      blocks.push(<CodeBlock key={`${keyPrefix}-code-${i}`} code={codeLines.join('\n')} language={language} />)
       continue
     }
 

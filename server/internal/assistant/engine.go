@@ -97,7 +97,7 @@ const (
 	toolsCancelled
 )
 
-// callResult is what a tool call returns to the model and to the panel.
+// callResult is what a tool call returns to the model and to the client.
 type callResult struct {
 	model   string
 	isError bool
@@ -143,9 +143,20 @@ type Engine struct {
 	RunID       string
 	Out         *Emitter
 	Limits      Limits
-	// FollowAlong is the panel's switch for this run: whether the pages Ask AI opens are shown to the user.
+	// FollowAlong is the client's switch for this run: whether the pages Ask AI opens are shown to the user.
 	FollowAlong bool
+
+	// deadline is the end of this run's time (Limits.RunTime from its start).
+	deadline time.Time
 }
+
+const (
+	// readTimeout bounds one read tool call; targetsTimeout the lookups that name an approval's targets.
+	readTimeout    = 60 * time.Second
+	targetsTimeout = 10 * time.Second
+	timeUpText     = "Not run: this message reached its time limit."
+	unsavedText    = "Not run: the approval could not be saved."
+)
 
 func newMessageID(prefix string) string { return prefix + "-" + id.New().String() }
 
@@ -155,6 +166,7 @@ func (e *Engine) Run(ctx context.Context, state *ConversationState, input Input)
 	keep := context.WithoutCancel(ctx)
 	e.Out.runStarted(e.ThreadID, e.RunID)
 	deadline := time.Now().Add(e.Limits.RunTime)
+	e.deadline = deadline
 	if input.Resume {
 		outcome, results, ok := e.resume(ctx, state, input)
 		if !ok {
@@ -211,7 +223,7 @@ func (e *Engine) resume(ctx context.Context, state *ConversationState, input Inp
 	state.Pending = nil
 	keep := context.WithoutCancel(ctx)
 	// What this run shows (the page it opens, the calls after the approved one) goes in a message of its own: the
-	// panel does not add parts to a message of an earlier run.
+	// client does not add parts to a message of an earlier run.
 	messageID := newMessageID("msg")
 	state.Display = append(state.Display, assistantDisplay(messageID))
 	results := append([]Block{}, pending.Results...)
@@ -411,13 +423,11 @@ func (e *Engine) runTools(ctx context.Context, state *ConversationState, message
 			continue
 		}
 		if ctx.Err() != nil {
-			results = append(results, toolResult(block.ID, stoppedText, false))
-			for _, rest := range queue {
-				if rest.Type == BlockToolUse {
-					results = append(results, toolResult(rest.ID, stoppedText, false))
-				}
-			}
-			return toolsCancelled, results
+			return toolsCancelled, notRun(results, block, queue, stoppedText)
+		}
+		// past the time limit nothing more runs; the model loop then ends the message
+		if !e.deadline.IsZero() && !time.Now().Before(e.deadline) {
+			return toolsDone, notRun(results, block, queue, timeUpText)
 		}
 		args := block.Input
 		if len(args) == 0 {
@@ -447,8 +457,15 @@ func (e *Engine) runTools(ctx context.Context, state *ConversationState, message
 				!plantsOutsideContent(block.Input):
 				result = e.runChange(ctx, state, messageID, block.ID, block.Name, block.Input, false)
 			default:
-				e.pause(ctx, state, messageID, block, risk, queue, results)
-				return toolsPaused, results
+				switch e.pause(ctx, state, messageID, block, risk, queue, results) {
+				case toolsPaused:
+					return toolsPaused, results
+				case toolsCancelled:
+					return toolsCancelled, notRun(results, block, queue, stoppedText)
+				default:
+					e.say(state, "Ask AI could not save this approval, so it stopped here. Try again.")
+					return toolsCancelled, notRun(results, block, queue, unsavedText)
+				}
 			}
 		}
 		results = append(results, e.deliver(state, block.ID, result))
@@ -456,14 +473,33 @@ func (e *Engine) runTools(ctx context.Context, state *ConversationState, message
 	return toolsDone, results
 }
 
+// notRun answers block and the calls queued after it with text, after results.
+func notRun(results []Block, block Block, queue []Block, text string) []Block {
+	results = append(results, toolResult(block.ID, text, false))
+	for _, rest := range queue {
+		if rest.Type == BlockToolUse {
+			results = append(results, toolResult(rest.ID, text, false))
+		}
+	}
+	return results
+}
+
+// pause stores the change as the pending approval and sends its card: toolsPaused. It returns toolsCancelled when the
+// run was stopped meanwhile, and toolsDone when the approval could not be saved (then no card is sent, as approving
+// it would find nothing waiting).
 func (e *Engine) pause(ctx context.Context, state *ConversationState, messageID string, block Block, risk Risk,
-	queue, results []Block) {
+	queue, results []Block) toolsOutcome {
 	expiresAt := timestamp.Now().Int64() + e.Limits.ApprovalTTL.Milliseconds()
 	interruptID := "approve:" + block.ID
 	// what the change acts on, named as the member sees it: the card shows these first
 	targets := []Target{}
 	if e.Targets != nil {
-		targets = e.Targets(context.WithoutCancel(ctx), block.Name, block.Input)
+		lookup, cancel := context.WithTimeout(ctx, targetsTimeout)
+		targets = e.Targets(lookup, block.Name, block.Input)
+		cancel()
+	}
+	if ctx.Err() != nil {
+		return toolsCancelled
 	}
 	interrupt := approvalInterrupt(interruptID, block.ID, approvalMessage(block.Name, block.Input, targets),
 		timestamp.FromMillis(expiresAt).String(), map[string]any{"tool": block.Name, "risk": risk,
@@ -471,8 +507,12 @@ func (e *Engine) pause(ctx context.Context, state *ConversationState, messageID 
 	state.Pending = &Pending{InterruptID: interruptID, ToolUseID: block.ID, Name: block.Name, Input: block.Input,
 		Risk: risk, ExpiresAt: expiresAt, MessageID: messageID, Interrupt: interrupt,
 		Queue: append([]Block{}, queue...), Results: append([]Block{}, results...)}
-	e.Hooks.Checkpoint(context.WithoutCancel(ctx), state)
+	if !e.Hooks.Checkpoint(context.WithoutCancel(ctx), state) {
+		state.Pending = nil
+		return toolsDone
+	}
 	e.Out.runFinished(e.ThreadID, e.RunID, map[string]any{"type": "interrupt", "interrupts": []any{interrupt}})
+	return toolsPaused
 }
 
 func (e *Engine) runRead(ctx context.Context, state *ConversationState, messageID, name string,
@@ -521,18 +561,31 @@ func (e *Engine) runRead(ctx context.Context, state *ConversationState, messageI
 				"not opened in this message. Tell the user where to find %s.", request.Path),
 				client: jsonText(map[string]any{"notOpened": request.Path})}
 		default:
-			// the panel opens the page from this step's own result
+			// the client opens the page from this step's own result
 			return callResult{model: pageNote(e.FollowAlong, link),
 				client: jsonText(map[string]any{"url": link, "opened": e.FollowAlong})}
 		}
 	}
 	nonce := state.Nonce
-	value, err := e.Tools.Call(context.WithoutCancel(ctx), name, input)
-	if err != nil {
+	// A read stops with the run (Stop, a closed connection, the time limit) and has a time limit of its own.
+	readCtx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	if !e.deadline.IsZero() {
+		var cancelDeadline context.CancelFunc
+		readCtx, cancelDeadline = context.WithDeadline(readCtx, e.deadline)
+		defer cancelDeadline()
+	}
+	value, err := e.Tools.Call(readCtx, name, input)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return callResult{model: stoppedText, client: jsonText(map[string]any{"stopped": true})}
+	case err != nil && readCtx.Err() != nil:
+		return callError("Not run to the end: the read took too long.")
+	case err != nil:
 		return callError(wrapUntrusted(nonce, name, err.Error()))
 	}
 	if def := e.Registry.get(name); def != nil && def.Label.Shows {
-		if link, ok := pageURL(def.Label.Page, input, value, e.WorkspaceID); ok {
+		if link, ok := pageURL(def.Label.Page, name, input, value, e.WorkspaceID); ok {
 			return withNote(success(nonce, name, value), e.navigate(state, messageID, link))
 		}
 	}
@@ -565,7 +618,7 @@ func (e *Engine) runChange(ctx context.Context, state *ConversationState, messag
 	state.Turn.Wrote = true
 	e.Hooks.AuditChange(keep, name, "applied")
 	if def := e.Registry.get(name); carded && def != nil {
-		if link, ok := pageURL(def.Label.Page, input, value, e.WorkspaceID); ok {
+		if link, ok := pageURL(def.Label.Page, name, input, value, e.WorkspaceID); ok {
 			return withNote(success(state.Nonce, name, value), e.navigate(state, messageID, link))
 		}
 	}
@@ -586,7 +639,7 @@ func (e *Engine) deliver(state *ConversationState, callID string, result callRes
 	return toolResult(callID, result.model, result.isError)
 }
 
-// navigate asks the panel to open a page (it follows unless Follow along is off) and returns what the model should
+// navigate asks the client to open a page (it follows unless Follow along is off) and returns what the model should
 // know about it: the truth, whether it was opened or the user has a link.
 func (e *Engine) navigate(state *ConversationState, messageID, link string) string {
 	if state.Turn.NoFollow {
@@ -594,7 +647,7 @@ func (e *Engine) navigate(state *ConversationState, messageID, link string) stri
 	}
 	callID := newMessageID("nav")
 	e.announce(state, messageID, callID, "navigate", json.RawMessage(jsonText(map[string]any{"url": link})))
-	// opened false (Follow along off): the panel shows the step as a link, not as done
+	// opened false (Follow along off): the client shows the step as a link, not as done
 	content := jsonText(map[string]any{"url": link, "opened": e.FollowAlong})
 	e.Out.toolResult(callID, content)
 	state.Display = append(state.Display, toolDisplay(callID, content))
@@ -697,7 +750,7 @@ func success(nonce, name string, value json.RawMessage) callResult {
 
 func utf8Start(b byte) bool { return b&0xC0 != 0x80 }
 
-// clientView is what the panel gets of a result: the result itself when small, else its title, link and size.
+// clientView is what the client gets of a result: the result itself when small, else its title, link and size.
 func clientView(value json.RawMessage) string {
 	text := compactJSON(value)
 	if len(value) == 0 {

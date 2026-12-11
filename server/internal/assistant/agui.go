@@ -1,7 +1,7 @@
 package assistant
 
-// AG-UI 1.0 events (the wire format between the run loop and the panel, over SSE) and the AG-UI messages of a
-// conversation, which a reload hands back to the panel.
+// AG-UI 1.0 events (the wire format between the run loop and the client, over SSE) and the AG-UI messages of a
+// conversation, which a reload hands back to the client.
 
 import (
 	"bytes"
@@ -85,7 +85,7 @@ func approvalInterrupt(interruptID, callID, message, expiresAtISO string, metada
 	}
 }
 
-// AG-UI transcript messages, as the panel's runtime rebuilds them after a reload.
+// AG-UI transcript messages, as the client's runtime rebuilds them after a reload.
 
 func userDisplay(messageID, text string) map[string]any {
 	return map[string]any{"id": messageID, "role": "user", "content": text}

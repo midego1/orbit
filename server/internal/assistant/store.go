@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/coollabsio/orbit/server/internal/platform/db"
 	"github.com/coollabsio/orbit/server/internal/platform/id"
@@ -29,7 +30,7 @@ const (
 type ConversationState struct {
 	// Transcript is what the model sees, in its provider-neutral form.
 	Transcript []Message `json:"transcript"`
-	// Display is the AG-UI messages, as the panel showed them.
+	// Display is the AG-UI messages, as the client showed them.
 	Display []map[string]any `json:"display"`
 	// AllowedTools are the change tools the user allowed for the rest of the conversation.
 	AllowedTools map[string]bool `json:"allowed_tools"`
@@ -210,8 +211,8 @@ func (s *Store) Lease(ctx context.Context, c *Conversation, runID string, until 
 		return false, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, "UPDATE assistant_conversations SET run_id = $1, run_until = $2 WHERE id = $3 "+
-		"AND (run_until IS NULL OR run_until <= $4)", runID, until, c.ID, now)
+	result, err := tx.ExecContext(ctx, "UPDATE assistant_conversations SET run_id = $1, run_until = $2, "+
+		"stop_run_id = NULL WHERE id = $3 AND (run_until IS NULL OR run_until <= $4)", runID, until, c.ID, now)
 	if err != nil {
 		return false, err
 	}
@@ -222,10 +223,11 @@ func (s *Store) Lease(ctx context.Context, c *Conversation, runID string, until 
 	return taken == 1, tx.Commit()
 }
 
-// Save saves the state (it slides the expiry); with release, it also ends the run's lease. It returns false when this
-// run no longer holds the conversation, so nothing was saved.
+// Save saves the state (it slides the expiry); with release, it also ends the run's lease, else it renews the lease
+// until renewUntil (a run that is still saving is still alive). It returns false when this run no longer holds the
+// conversation, so nothing was saved.
 func (s *Store) Save(ctx context.Context, c *Conversation, state *ConversationState, runID string, release bool,
-	now timestamp.Millis) (bool, error) {
+	renewUntil int64, now timestamp.Millis) (bool, error) {
 	encoded, err := encodeState(state)
 	if err != nil {
 		return false, err
@@ -241,8 +243,8 @@ func (s *Store) Save(ctx context.Context, c *Conversation, state *ConversationSt
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, "UPDATE assistant_conversations SET state_json = $1, updated_at = $2, "+
 		"expires_at = $3, run_id = CASE WHEN CAST($4 AS BIGINT) = 1 THEN NULL ELSE run_id END, "+
-		"run_until = CASE WHEN CAST($4 AS BIGINT) = 1 THEN NULL ELSE run_until END WHERE id = $5 AND run_id = $6",
-		string(encoded), now, now.Int64()+conversationTTL, releaseFlag, c.ID, runID)
+		"run_until = CASE WHEN CAST($4 AS BIGINT) = 1 THEN NULL ELSE CAST($7 AS BIGINT) END WHERE id = $5 AND run_id = $6",
+		string(encoded), now, now.Int64()+conversationTTL, releaseFlag, c.ID, runID, renewUntil)
 	if err != nil {
 		return false, err
 	}
@@ -251,6 +253,29 @@ func (s *Store) Save(ctx context.Context, c *Conversation, state *ConversationSt
 		return false, err
 	}
 	return saved == 1, tx.Commit()
+}
+
+// RequestStop asks the run that holds the conversation to stop, on whichever server runs it (it polls
+// StopRequested).
+func (s *Store) RequestStop(ctx context.Context, workspaceID, conversationID id.ID) error {
+	tx, err := s.db.WorkspaceTransaction(ctx, workspaceID.String())
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "UPDATE assistant_conversations SET stop_run_id = run_id WHERE id = $1 "+
+		"AND workspace_id = $2 AND run_id IS NOT NULL", conversationID, workspaceID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// StopRequested reports whether Stop asked runID to stop.
+func (s *Store) StopRequested(ctx context.Context, conversationID id.ID, runID string) (bool, error) {
+	var stop db.Flag
+	err := s.db.Pool().QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM assistant_conversations WHERE id = $1 "+
+		"AND stop_run_id = $2)", conversationID, runID).Scan(&stop)
+	return bool(stop), err
 }
 
 // purgeBatch is how many conversations one purge transaction deletes.
@@ -323,6 +348,78 @@ func (s *Store) purgeIn(ctx context.Context, workspaceID id.ID, conversationIDs 
 	list := query.Separated(", ")
 	for _, conversationID := range conversationIDs {
 		list.PushBind(conversationID)
+	}
+	query.Push(")")
+	result, err := tx.ExecContext(ctx, query.SQL(), query.Args()...)
+	if err != nil {
+		return 0, err
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return deleted, tx.Commit()
+}
+
+// usageRetention is how long token usage rows are kept: Settings → AI shows the last 30 days.
+const usageRetention = 31 * 24 * time.Hour
+
+// PurgeUsage deletes the token usage rows older than usageRetention before now, in batches of purgeBatch with one
+// workspace transaction each, and returns how many it deleted; it is safe to run again after a stop.
+func (s *Store) PurgeUsage(ctx context.Context, now timestamp.Millis) (int64, error) {
+	before := now.Int64() - usageRetention.Milliseconds()
+	var total int64
+	for {
+		rows, err := s.db.Pool().QueryContext(ctx, "SELECT workspace_id, id FROM assistant_usage WHERE created_at < $1 "+
+			"ORDER BY workspace_id, id LIMIT $2", before, purgeBatch)
+		if err != nil {
+			return total, err
+		}
+		byWorkspace := map[id.ID][]id.ID{}
+		order := []id.ID{}
+		for rows.Next() {
+			var workspaceID, usageID id.ID
+			if err := rows.Scan(&workspaceID, &usageID); err != nil {
+				rows.Close()
+				return total, err
+			}
+			if _, seen := byWorkspace[workspaceID]; !seen {
+				order = append(order, workspaceID)
+			}
+			byWorkspace[workspaceID] = append(byWorkspace[workspaceID], usageID)
+		}
+		if err := rows.Close(); err != nil {
+			return total, err
+		}
+		if len(order) == 0 {
+			return total, nil
+		}
+		var round int64
+		for _, workspaceID := range order {
+			deleted, err := s.purgeUsageIn(ctx, workspaceID, byWorkspace[workspaceID], before)
+			if err != nil {
+				return total, err
+			}
+			round += deleted
+		}
+		total += round
+		if round == 0 {
+			return total, nil
+		}
+	}
+}
+
+func (s *Store) purgeUsageIn(ctx context.Context, workspaceID id.ID, usageIDs []id.ID, before int64) (int64, error) {
+	tx, err := s.db.WorkspaceTransaction(ctx, workspaceID.String())
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	query := db.NewSqlBuilder("DELETE FROM assistant_usage WHERE workspace_id = ")
+	query.PushBind(workspaceID).Push(" AND created_at < ").PushBind(before).Push(" AND id IN (")
+	list := query.Separated(", ")
+	for _, usageID := range usageIDs {
+		list.PushBind(usageID)
 	}
 	query.Push(")")
 	result, err := tx.ExecContext(ctx, query.SQL(), query.Args()...)

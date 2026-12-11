@@ -357,6 +357,14 @@ func NewRegistry() *Registry {
 		if labels.Risk == RiskWrite && tool.Destructive {
 			labels.Risk = RiskDangerous
 		}
+		// A read label on a tool MCP does not mark read-only counts as a change (a test keeps the table right; this
+		// keeps a drift safe until it is fixed).
+		if labels.Risk == RiskRead && !tool.ReadOnly {
+			labels.Risk = RiskWrite
+			if tool.Destructive {
+				labels.Risk = RiskDangerous
+			}
+		}
 		labels.FreeText = labels.Risk != RiskRead && takesFreeText(tool.Schema)
 		tool.Label = labels
 		r.tools = append(r.tools, tool)
@@ -616,14 +624,24 @@ func objectOf(raw json.RawMessage) map[string]any {
 	return object
 }
 
+// resultIsPage are the tools whose result is the task, doc or database they show, so its own id and link name the
+// page. Any other tool's result (a comment, a time entry, a file) has an id of its own: its page comes from the
+// arguments, or from the task_id or page_id the result names.
+var resultIsPage = map[string]bool{
+	"get_task": true, "create_task": true, "update_task": true, "restore_task": true, "get_trashed_task": true,
+	"get_doc": true, "create_doc": true, "duplicate_doc": true, "restore_doc": true, "update_doc": true,
+	"move_doc": true, "get_database": true, "create_database": true,
+}
+
 // pageURL is the page that shows a tool call's result (a same-origin path with the workspace), if any.
-func pageURL(page Page, args, result json.RawMessage, workspaceID id.ID) (string, bool) {
+func pageURL(page Page, tool string, args, result json.RawMessage, workspaceID id.ID) (string, bool) {
 	if page.Kind == PageNone {
 		return "", false
 	}
 	arguments, value := objectOf(args), objectOf(result)
+	isPage := resultIsPage[tool]
 	// The tool API's own link (tasks and databases carry one): its path.
-	if link, ok := value["url"].(string); ok {
+	if link, ok := value["url"].(string); ok && isPage {
 		if parsed, err := url.Parse(link); err == nil && parsed.IsAbs() {
 			path := parsed.EscapedPath()
 			if parsed.RawQuery != "" {
@@ -640,24 +658,31 @@ func pageURL(page Page, args, result json.RawMessage, workspaceID id.ID) (string
 		}
 		return idIn(second, secondKeys...)
 	}
+	// the item itself: the result's id when the result is that item, else the arguments' or the result's reference
+	item := func(argument string) (string, bool) {
+		if isPage {
+			return either(value, []string{"id", argument}, arguments, argument)
+		}
+		return either(arguments, []string{argument}, value, argument)
+	}
 	var path string
 	switch page.Kind {
 	case PageFixed:
 		path = page.Path
 	case PageTask:
-		found, ok := either(value, []string{"id"}, arguments, "task_id")
+		found, ok := item("task_id")
 		if !ok {
 			return "", false
 		}
 		path = "/tasks/" + found
 	case PageTrashedTask:
-		found, ok := either(value, []string{"id"}, arguments, "task_id")
+		found, ok := item("task_id")
 		if !ok {
 			return "", false
 		}
 		path = "/tasks-trash/task/" + found
 	case PageDoc:
-		found, ok := either(value, []string{"id", "page_id"}, arguments, "page_id")
+		found, ok := item("page_id")
 		if !ok {
 			return "", false
 		}

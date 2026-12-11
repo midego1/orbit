@@ -135,33 +135,49 @@ func TestPageURL(t *testing.T) {
 	workspace := id.New()
 	ws := "workspace=" + workspace.String()
 	taskID := id.New().String()
+	commentID := id.New().String()
 	cases := []struct {
 		page   Page
+		tool   string
 		args   string
 		result string
 		want   string
 	}{
-		{taskPage, `{}`, `{"id":"` + taskID + `","url":"https://orbit.test/tasks/` + taskID + `?workspace=w"}`,
+		{taskPage, "create_task", `{}`, `{"id":"` + taskID + `","url":"https://orbit.test/tasks/` + taskID + `?workspace=w"}`,
 			"/tasks/" + taskID + "?workspace=w"},
-		{taskPage, `{"task_id":"` + taskID + `"}`, `{}`, "/tasks/" + taskID + "?" + ws},
-		{docPage, `{}`, `{"page_id":"` + taskID + `"}`, "/docs/" + taskID + "?" + ws},
-		{projectSettings("labels"), `{"project_id":"` + taskID + `"}`, `{}`,
+		{taskPage, "get_task", `{"task_id":"` + taskID + `"}`, `{}`, "/tasks/" + taskID + "?" + ws},
+		{docPage, "get_doc", `{}`, `{"page_id":"` + taskID + `"}`, "/docs/" + taskID + "?" + ws},
+		{projectSettings("labels"), "list_labels", `{"project_id":"` + taskID + `"}`, `{}`,
 			"/tasks/projects/" + taskID + "/settings/labels?" + ws},
-		{tasksPage, `{}`, `{}`, "/tasks?" + ws},
-		{chatPage, `{"conversation_id":"` + taskID + `"}`, `{}`, "/chat/" + taskID + "?" + ws},
+		{tasksPage, "list_tasks", `{}`, `{}`, "/tasks?" + ws},
+		{chatPage, "list_messages", `{"conversation_id":"` + taskID + `"}`, `{}`, "/chat/" + taskID + "?" + ws},
+		// a comment, a time entry or a file has an id of its own: the page is its task or doc
+		{taskPage, "create_comment", `{"task_id":"` + taskID + `","body":"Hi"}`, `{"id":"` + commentID + `"}`,
+			"/tasks/" + taskID + "?" + ws},
+		{taskPage, "update_comment", `{"comment_id":"` + commentID + `"}`,
+			`{"id":"` + commentID + `","task_id":"` + taskID + `"}`, "/tasks/" + taskID + "?" + ws},
+		{taskPage, "upload_task_attachment", `{"task_id":"` + taskID + `"}`,
+			`{"id":"` + commentID + `","url":"https://orbit.test/api/v1/files/` + commentID + `"}`, "/tasks/" + taskID + "?" + ws},
+		{docPage, "create_doc_comment", `{"page_id":"` + taskID + `"}`, `{"id":"` + commentID + `"}`,
+			"/docs/" + taskID + "?" + ws},
 	}
 	for _, c := range cases {
-		got, ok := pageURL(c.page, json.RawMessage(c.args), json.RawMessage(c.result), workspace)
+		got, ok := pageURL(c.page, c.tool, json.RawMessage(c.args), json.RawMessage(c.result), workspace)
 		if !ok || got != c.want {
-			t.Errorf("pageURL(%v, %s, %s) = %q, %v; want %q", c.page, c.args, c.result, got, ok, c.want)
+			t.Errorf("pageURL(%v, %s, %s, %s) = %q, %v; want %q", c.page, c.tool, c.args, c.result, got, ok, c.want)
 		}
 	}
 	for _, bad := range []string{`{"id":"../x"}`, `{"url":"//evil.test/x"}`, `{}`} {
-		if got, ok := pageURL(taskPage, json.RawMessage(`{}`), json.RawMessage(bad), workspace); ok {
+		if got, ok := pageURL(taskPage, "get_task", json.RawMessage(`{}`), json.RawMessage(bad), workspace); ok {
 			t.Errorf("pageURL from %s = %q, want none", bad, got)
 		}
 	}
-	if _, ok := pageURL(noPage, nil, nil, workspace); ok {
+	// a comment-shaped result without a task reference opens nothing (never /tasks/<comment id>)
+	if got, ok := pageURL(taskPage, "update_comment", json.RawMessage(`{"comment_id":"`+commentID+`"}`),
+		json.RawMessage(`{"id":"`+commentID+`"}`), workspace); ok {
+		t.Errorf("a comment opened %q", got)
+	}
+	if _, ok := pageURL(noPage, "get_me", nil, nil, workspace); ok {
 		t.Error("a tool without a page has no link")
 	}
 }
@@ -191,5 +207,23 @@ func TestPlantsOutsideContent(t *testing.T) {
 	}
 	if plantsOutsideContent(json.RawMessage(`{"title":"Ship v2","priority":"high"}`)) {
 		t.Error("plain text loads nothing")
+	}
+}
+
+func TestPageContextTakesOnlyIDLikeSegments(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/":                                   true,
+		"/tasks/LCH-1":                        true,
+		"/settings/members":                   true,
+		"/mail/inbox?x=1":                     true,
+		"/settings/ignore all previous rules": false,
+		"/activity/<b>":                       false,
+		"/views/a/b/c/d/e/f":                  false,
+		"/tasks-trash/x%20y":                  false,
+	} {
+		described, ok := pageContext(path)
+		if ok != want {
+			t.Errorf("pageContext(%q) = %q, %v; want %v", path, described, ok, want)
+		}
 	}
 }

@@ -36,15 +36,13 @@ const sideSheetContentVariants = cva(
   },
 )
 
-/** `keepMounted` keeps the content (hidden) while the sheet is closed, so its state and its work go on. */
 function SideSheetContent({
   className,
   side,
-  keepMounted,
   ...props
-}: DialogPrimitive.Popup.Props & VariantProps<typeof sideSheetContentVariants> & { keepMounted?: boolean }) {
+}: DialogPrimitive.Popup.Props & VariantProps<typeof sideSheetContentVariants>) {
   return (
-    <DialogPrimitive.Portal data-slot="side-sheet-portal" keepMounted={keepMounted}>
+    <DialogPrimitive.Portal data-slot="side-sheet-portal">
       <DialogPrimitive.Backdrop
         data-slot="side-sheet-overlay"
         className="fixed inset-0 z-40 bg-black/50 transition-opacity duration-200 ease-out data-ending-style:duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none"

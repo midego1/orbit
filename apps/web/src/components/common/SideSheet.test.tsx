@@ -1,6 +1,5 @@
 import { expect, test } from 'bun:test'
-import { useEffect } from 'react'
-import { fireEvent, render, waitFor } from '@testing-library/react'
+import { fireEvent, render } from '@testing-library/react'
 import { SideSheet, SideSheetContent } from './SideSheet'
 
 test('Escape in a text field or already handled stays inside the sheet; otherwise it closes it', () => {
@@ -25,26 +24,4 @@ test('Escape in a text field or already handled stays inside the sheet; otherwis
   plain.focus()
   fireEvent.keyDown(plain, { key: 'Escape' })
   expect(changes).toEqual([false])
-})
-
-test('keepMounted keeps the content, hidden, while the sheet is closed', async () => {
-  let unmounts = 0
-  function Work() {
-    useEffect(() => () => {
-      unmounts++
-    }, [])
-    return <p>working</p>
-  }
-  const sheet = (open: boolean) => (
-    <SideSheet open={open}>
-      <SideSheetContent aria-label="Ask AI" keepMounted>
-        <Work />
-      </SideSheetContent>
-    </SideSheet>
-  )
-  const view = render(sheet(true))
-  expect(view.getByText('working')).toBeTruthy()
-  view.rerender(sheet(false))
-  await waitFor(() => expect(view.getByText('working').closest('[hidden]')).toBeTruthy())
-  expect(unmounts).toBe(0)
 })
