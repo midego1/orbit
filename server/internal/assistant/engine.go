@@ -1,0 +1,840 @@
+package assistant
+
+// The run loop of one user message: model turns, tool calls, approvals, limits and stopping.
+//
+//   - Reads run at once. Every change pauses the run with an approval card: the call (name and exact arguments) is
+//     stored server-side in the conversation, and the client only answers approve or decline for that interrupt id.
+//     A change the user allowed "for this conversation" runs without asking; dangerous tools always ask. Approvals
+//     expire.
+//   - Per user message: at most MaxModelTurns model turns and MaxToolCalls tool calls; per run a wall-clock limit. The
+//     run stops on Stop or when the browser goes away (its context).
+//   - Tool results reach the model wrapped as untrusted data (wrapUntrusted).
+//   - When the model says it did something without a change having been made, it is asked once to correct itself.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/coollabsio/orbit/server/internal/platform/id"
+	"github.com/coollabsio/orbit/server/internal/platform/timestamp"
+)
+
+// ToolRunner runs a tool as the signed-in user (the MCP tools in-process). A failed call's error text goes to the
+// model.
+type ToolRunner interface {
+	Call(ctx context.Context, name string, input json.RawMessage) (json.RawMessage, error)
+}
+
+// RunHooks is what a run needs from the database, behind an interface so the loop can be tested on its own. Every
+// hook gets a context that a Stop does not end.
+type RunHooks interface {
+	// TakeRequest checks the workspace's daily token limit and counts one model request against the user's rate
+	// limit.
+	TakeRequest(ctx context.Context) Gate
+	// ReserveUsage reserves estimate against the workspace's daily limit before a model request (so requests in
+	// flight count) and returns the reservation with GateOpen. It returns GateDailyCap when the estimate does not fit
+	// in what is left of the limit, and GateUnavailable when it could not be stored; then no request goes out.
+	ReserveUsage(ctx context.Context, model string, estimate Usage) (id.ID, Gate)
+	// SettleUsage replaces a reservation with what the request used.
+	SettleUsage(ctx context.Context, reservation id.ID, model string, usage Usage)
+	// AuditChange writes an audit row for a change the assistant made, declined or failed.
+	AuditChange(ctx context.Context, tool, outcome string)
+	// Checkpoint saves the conversation in the middle of a run; false when it was not saved (then no change may run).
+	Checkpoint(ctx context.Context, state *ConversationState) bool
+}
+
+// Limits bound one run.
+type Limits struct {
+	MaxModelTurns int
+	MaxToolCalls  int
+	RunTime       time.Duration
+	ApprovalTTL   time.Duration
+	MaxTokens     int64
+}
+
+// DefaultLimits: 12 steps and 20 tool calls a message, 4 minutes a run, 15 minutes to answer an approval.
+func DefaultLimits() Limits {
+	return Limits{MaxModelTurns: 12, MaxToolCalls: 20, RunTime: 240 * time.Second, ApprovalTTL: 15 * time.Minute,
+		// Room for adaptive thinking plus an answer; a chat answer is far shorter.
+		MaxTokens: 16_000}
+}
+
+// Input is what a run is asked to do: a new message (Text, with the page the user has open), or the answer to the
+// pending approval (Resume).
+type Input struct {
+	Text string
+	Page string
+
+	Resume      bool
+	InterruptID string
+	Approved    bool
+	// AllowForConversation: "Allow this action for this conversation" (structured changes only).
+	AllowForConversation bool
+}
+
+// Outcome is how a run ended.
+type Outcome int
+
+const (
+	OutcomeFinished Outcome = iota + 1
+	// OutcomePaused waits for the user's approval.
+	OutcomePaused
+	OutcomeCancelled
+	// OutcomeRejected: the request did not fit the conversation (a stale approval, nothing to resume).
+	OutcomeRejected
+)
+
+type toolsOutcome int
+
+const (
+	toolsDone toolsOutcome = iota
+	toolsPaused
+	toolsCancelled
+)
+
+// callResult is what a tool call returns to the model and to the panel.
+type callResult struct {
+	model   string
+	isError bool
+	client  string
+	// declined: the user said no to (or did not answer) this change
+	declined bool
+}
+
+func callError(message string) callResult {
+	return callResult{model: message, isError: true, client: jsonText(map[string]any{"error": message})}
+}
+
+const (
+	declinedText = "The user declined this action, so it was NOT performed. Do not try it again and do not try " +
+		"another way to get the same result; ask the user what they want instead."
+	expiredText = "The approval request expired before the user answered, so the action was NOT performed. Do not " +
+		"retry it unless the user asks again."
+	movedOnText   = "The user sent a new message instead of answering the approval, so this action was NOT performed."
+	notRunText    = "Not run: an earlier action in the same step waited for the user, who moved on."
+	notRunAfterNo = "Not run: the user did not approve an earlier action in the same step, so the rest of that step " +
+		"was not run either. Ask the user before you try any of it again."
+	stoppedText = "Not run: the user stopped the run."
+	uncertain   = "The server stopped while this approved change ran, so it may or may not have been made. Read the " +
+		"item to check before you do anything else; do not repeat the change without asking the user."
+	modelResultLimit  = 20_000
+	clientResultLimit = 4_000
+	limitsUnavailable = "Ask AI cannot check this workspace's limits right now, so it stops here. Try again shortly."
+	timeLimitText     = "I stopped here: this took longer than the time limit. Tell me to continue if you want me to go on."
+)
+
+// Engine runs one run of a conversation.
+type Engine struct {
+	Provider Provider
+	Tools    ToolRunner
+	// Targets names what a change acts on for its approval card (nil: the card shows the arguments only).
+	Targets     func(ctx context.Context, tool string, input json.RawMessage) []Target
+	Hooks       RunHooks
+	Registry    *Registry
+	Model       string
+	System      string
+	WorkspaceID id.ID
+	ThreadID    string
+	RunID       string
+	Out         *Emitter
+	Limits      Limits
+	// FollowAlong is the panel's switch for this run: whether the pages Ask AI opens are shown to the user.
+	FollowAlong bool
+}
+
+func newMessageID(prefix string) string { return prefix + "-" + id.New().String() }
+
+// Run runs the input on state. ctx ends on Stop or when the browser goes away.
+func (e *Engine) Run(ctx context.Context, state *ConversationState, input Input) Outcome {
+	state.normalize()
+	keep := context.WithoutCancel(ctx)
+	e.Out.runStarted(e.ThreadID, e.RunID)
+	deadline := time.Now().Add(e.Limits.RunTime)
+	if input.Resume {
+		outcome, results, ok := e.resume(ctx, state, input)
+		if !ok {
+			return OutcomeRejected
+		}
+		switch outcome {
+		case toolsPaused:
+			return OutcomePaused
+		case toolsCancelled:
+			state.Transcript = append(state.Transcript, userMessage(results))
+			return OutcomeCancelled
+		}
+		state.Transcript = append(state.Transcript, userMessage(results))
+		e.Hooks.Checkpoint(keep, state)
+	} else {
+		e.startMessage(state, input.Text, input.Page)
+	}
+	return e.modelLoop(ctx, state, deadline)
+}
+
+func (e *Engine) startMessage(state *ConversationState, text, page string) {
+	content := []Block{}
+	// A call still waiting for approval is answered as "moved on", with the rest of its turn.
+	if pending := state.Pending; pending != nil {
+		state.Pending = nil
+		content = append(content, pending.Results...)
+		content = append(content, toolResult(pending.ToolUseID, movedOnText, false))
+		state.Display = append(state.Display, toolDisplay(pending.ToolUseID, jsonText(map[string]any{"skipped": true})))
+		for _, block := range pending.Queue {
+			if block.Type == BlockToolUse {
+				content = append(content, toolResult(block.ID, notRunText, false))
+			}
+		}
+	}
+	if described, ok := pageContext(page); ok && page != "" {
+		content = append(content, textBlock("<page-context>"+described+"</page-context>"))
+	}
+	content = append(content, textBlock(text))
+	state.Transcript = append(state.Transcript, userMessage(content))
+	state.Display = append(state.Display, userDisplay(newMessageID("user"), text))
+	state.Turn = TurnState{}
+}
+
+func (e *Engine) resume(ctx context.Context, state *ConversationState, input Input) (toolsOutcome, []Block, bool) {
+	pending := state.Pending
+	if pending == nil {
+		e.Out.runError("Nothing is waiting for your approval anymore.", "no_pending_approval")
+		return 0, nil, false
+	}
+	if pending.InterruptID != input.InterruptID {
+		e.Out.runError("This approval is no longer current; reload the conversation.", "stale_approval")
+		return 0, nil, false
+	}
+	state.Pending = nil
+	keep := context.WithoutCancel(ctx)
+	// What this run shows (the page it opens, the calls after the approved one) goes in a message of its own: the
+	// panel does not add parts to a message of an earlier run.
+	messageID := newMessageID("msg")
+	state.Display = append(state.Display, assistantDisplay(messageID))
+	results := append([]Block{}, pending.Results...)
+	queue := pending.Queue
+	var result callResult
+	switch {
+	case timestamp.Now().Int64() > pending.ExpiresAt:
+		result = callResult{model: expiredText, client: jsonText(map[string]any{"expired": true}), declined: true}
+	case !input.Approved:
+		e.Hooks.AuditChange(keep, pending.Name, "declined")
+		result = callResult{model: declinedText, client: jsonText(map[string]any{"declined": true}), declined: true}
+	default:
+		if input.AllowForConversation && pending.Risk == RiskWrite && !e.Registry.freeText(pending.Name) {
+			state.AllowedTools[pending.Name] = true
+		}
+		result = e.runChange(ctx, state, messageID, pending.ToolUseID, pending.Name, pending.Input, true)
+	}
+	results = append(results, e.deliver(state, pending.ToolUseID, result))
+	if result.declined {
+		// the calls after a "no" are not run without asking, even ones allowed for the chat
+		for _, block := range queue {
+			if block.Type == BlockToolUse {
+				results = append(results, toolResult(block.ID, notRunAfterNo, false))
+			}
+		}
+		queue = nil
+	}
+	outcome, results := e.runTools(ctx, state, messageID, queue, results, false)
+	// nothing was shown in it (a decline): no empty message on reload
+	for i, message := range state.Display {
+		if message["id"] == messageID {
+			if calls, _ := message["toolCalls"].([]any); len(calls) == 0 {
+				state.Display = append(state.Display[:i], state.Display[i+1:]...)
+			}
+			break
+		}
+	}
+	return outcome, results, true
+}
+
+func (e *Engine) modelLoop(ctx context.Context, state *ConversationState, deadline time.Time) Outcome {
+	keep := context.WithoutCancel(ctx)
+	for {
+		if ctx.Err() != nil {
+			return OutcomeCancelled
+		}
+		if state.Turn.ModelTurns >= e.Limits.MaxModelTurns {
+			e.say(state, fmt.Sprintf("I stopped here: one message may take at most %d steps. Tell me to continue if "+
+				"you want me to go on.", e.Limits.MaxModelTurns))
+			return e.finish()
+		}
+		if !time.Now().Before(deadline) {
+			e.say(state, timeLimitText)
+			return e.finish()
+		}
+		if refusal := gateRefusal(e.Hooks.TakeRequest(keep)); refusal != "" {
+			e.say(state, refusal)
+			return e.finish()
+		}
+		state.Turn.ModelTurns++
+		applying := state.Applying
+		state.Applying = ""
+		state.Transcript = repair(state.Transcript, applying)
+		request := &ModelRequest{Model: e.Model, System: e.System, Messages: state.Transcript,
+			Tools: e.Registry.specs(state.LoadedTools), MaxTokens: e.Limits.MaxTokens}
+		estimatedInput := request.EstimatedInputTokens()
+		reservation, gate := e.Hooks.ReserveUsage(keep, e.Model,
+			Usage{InputTokens: estimatedInput, OutputTokens: request.MaxTokens})
+		if refusal := gateRefusal(gate); refusal != "" {
+			e.say(state, refusal)
+			return e.finish()
+		}
+		messageID := newMessageID("msg")
+		state.Display = append(state.Display, assistantDisplay(messageID))
+		turn, failure, shown, seen := e.streamTurn(ctx, request, messageID, deadline)
+		// what the request cost
+		var used Usage
+		usedModel := e.Model
+		switch {
+		case failure == nil:
+			used, usedModel = turn.Usage, turn.Model
+		case failure.MayBeBilled():
+			// Cut off after it was sent (stop, timeout, closed tab, broken stream): the input as the stream showed it
+			// (else the estimate), and the whole output budget, because output and thinking streamed before the stop
+			// are billed but not reported until the end.
+			used = Usage{InputTokens: estimatedInput}
+			if seen != nil {
+				used = *seen
+			}
+			used.OutputTokens = max(used.OutputTokens, request.MaxTokens)
+		case seen != nil:
+			// refused by status before any output (bad key, rate limit, bad request): not billed
+			used = *seen
+		}
+		e.Hooks.SettleUsage(keep, reservation, usedModel, used)
+		if message := displayMessage(state, messageID); message != nil {
+			message["content"] = shown
+		}
+		if failure != nil {
+			switch {
+			case failure.Kind == ErrCancelled && ctx.Err() != nil:
+				return OutcomeCancelled
+			case failure.Kind == ErrCancelled:
+				e.say(state, timeLimitText)
+			default:
+				slog.Warn("assistant model request failed", "error", failure.Error())
+				e.say(state, providerErrorText(failure, e.Model))
+			}
+			return e.finish()
+		}
+		if turn.Stop == StopRefusal {
+			// The partial answer is dropped from the transcript, as the API advises.
+			category := turn.RefusalCategory
+			if category == "" {
+				category = "unspecified"
+			}
+			e.say(state, fmt.Sprintf("The model's safety system declined this request (category: %s). Try rephrasing it.",
+				category))
+			return e.finish()
+		}
+		toolUses := []Block{}
+		texts := []string{}
+		for _, block := range turn.Content {
+			switch block.Type {
+			case BlockToolUse:
+				toolUses = append(toolUses, block)
+			case BlockText:
+				texts = append(texts, block.Text)
+			}
+		}
+		if len(turn.Content) > 0 {
+			state.Transcript = append(state.Transcript, Message{Role: RoleAssistant, Content: turn.Content})
+		}
+		if len(toolUses) == 0 {
+			if turn.Stop == StopMaxTokens {
+				e.say(state, "(The answer was cut off at the length limit.)")
+			}
+			if !state.Turn.Nudged && !state.Turn.Wrote && claimsAction(strings.Join(texts, "\n")) {
+				state.Turn.Nudged = true
+				state.Transcript = append(state.Transcript, userMessage([]Block{textBlock(honestyNudge)}))
+				continue
+			}
+			return e.finish()
+		}
+		outcome, results := e.runTools(ctx, state, messageID, toolUses, nil, turn.Stop == StopMaxTokens)
+		switch outcome {
+		case toolsPaused:
+			return OutcomePaused
+		case toolsCancelled:
+			state.Transcript = append(state.Transcript, userMessage(results))
+			return OutcomeCancelled
+		}
+		state.Transcript = append(state.Transcript, userMessage(results))
+		e.Hooks.Checkpoint(keep, state)
+	}
+}
+
+// streamTurn streams one model turn and shows its text; it returns the turn, the text shown and the last usage seen.
+func (e *Engine) streamTurn(ctx context.Context, request *ModelRequest, messageID string, deadline time.Time) (
+	*ModelTurn, *ProviderError, string, *Usage) {
+	turnCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	var shown strings.Builder
+	started := false
+	var seen *Usage
+	turn, failure := e.Provider.Turn(turnCtx, request, func(delta Delta) {
+		if delta.Usage != nil {
+			usage := *delta.Usage
+			seen = &usage
+		}
+		if delta.Text != "" {
+			if !started {
+				e.Out.textStart(messageID)
+				started = true
+			}
+			e.Out.textContent(messageID, delta.Text)
+			shown.WriteString(delta.Text)
+		}
+	})
+	if started {
+		e.Out.textEnd(messageID)
+	}
+	return turn, failure, shown.String(), seen
+}
+
+// runTools runs a turn's tool calls in order. A change that needs approval pauses the run: it and the calls after it
+// are stored as the pending approval.
+func (e *Engine) runTools(ctx context.Context, state *ConversationState, messageID string, queue, results []Block,
+	truncated bool) (toolsOutcome, []Block) {
+	if results == nil {
+		results = []Block{}
+	}
+	for len(queue) > 0 {
+		block := queue[0]
+		queue = queue[1:]
+		if block.Type != BlockToolUse {
+			continue
+		}
+		if ctx.Err() != nil {
+			results = append(results, toolResult(block.ID, stoppedText, false))
+			for _, rest := range queue {
+				if rest.Type == BlockToolUse {
+					results = append(results, toolResult(rest.ID, stoppedText, false))
+				}
+			}
+			return toolsCancelled, results
+		}
+		args := block.Input
+		if len(args) == 0 {
+			args = json.RawMessage("{}")
+		}
+		e.announce(state, messageID, block.ID, block.Name, args)
+		state.Turn.ToolCalls++
+		var result callResult
+		switch {
+		case state.Turn.ToolCalls > e.Limits.MaxToolCalls:
+			result = callError(fmt.Sprintf("Not run: one message may make at most %d tool calls. Answer the user with "+
+				"what you have.", e.Limits.MaxToolCalls))
+		case truncated:
+			result = callError("Not run: your answer was cut off (max_tokens) before this tool call was complete. " +
+				"Call it again with shorter input.")
+		case len(block.Input) == 0:
+			result = callError(jsonText(map[string]any{"INVALID_JSON": block.Raw}))
+		default:
+			risk, known := e.Registry.risk(block.Name)
+			switch {
+			case !known:
+				result = callError(fmt.Sprintf("Not run: there is no tool named %s available to you.", block.Name))
+			case risk == RiskRead:
+				result = e.runRead(ctx, state, messageID, block.Name, block.Input)
+			// allowed for the chat, unless its text could load something from outside once shown
+			case risk == RiskWrite && state.AllowedTools[block.Name] && !e.Registry.freeText(block.Name) &&
+				!plantsOutsideContent(block.Input):
+				result = e.runChange(ctx, state, messageID, block.ID, block.Name, block.Input, false)
+			default:
+				e.pause(ctx, state, messageID, block, risk, queue, results)
+				return toolsPaused, results
+			}
+		}
+		results = append(results, e.deliver(state, block.ID, result))
+	}
+	return toolsDone, results
+}
+
+func (e *Engine) pause(ctx context.Context, state *ConversationState, messageID string, block Block, risk Risk,
+	queue, results []Block) {
+	expiresAt := timestamp.Now().Int64() + e.Limits.ApprovalTTL.Milliseconds()
+	interruptID := "approve:" + block.ID
+	// what the change acts on, named as the member sees it: the card shows these first
+	targets := []Target{}
+	if e.Targets != nil {
+		targets = e.Targets(context.WithoutCancel(ctx), block.Name, block.Input)
+	}
+	interrupt := approvalInterrupt(interruptID, block.ID, approvalMessage(block.Name, block.Input, targets),
+		timestamp.FromMillis(expiresAt).String(), map[string]any{"tool": block.Name, "risk": risk,
+			"allowForConversation": risk == RiskWrite && !e.Registry.freeText(block.Name), "targets": targets})
+	state.Pending = &Pending{InterruptID: interruptID, ToolUseID: block.ID, Name: block.Name, Input: block.Input,
+		Risk: risk, ExpiresAt: expiresAt, MessageID: messageID, Interrupt: interrupt,
+		Queue: append([]Block{}, queue...), Results: append([]Block{}, results...)}
+	e.Hooks.Checkpoint(context.WithoutCancel(ctx), state)
+	e.Out.runFinished(e.ThreadID, e.RunID, map[string]any{"type": "interrupt", "interrupts": []any{interrupt}})
+}
+
+func (e *Engine) runRead(ctx context.Context, state *ConversationState, messageID, name string,
+	input json.RawMessage) callResult {
+	switch name {
+	case loadToolsTool:
+		var request struct {
+			Names []string `json:"names"`
+		}
+		_ = json.Unmarshal(input, &request)
+		loaded, unknown := []string{}, []string{}
+		for i, tool := range request.Names {
+			if i == 20 {
+				break
+			}
+			found := false
+			for _, def := range e.Registry.loadable() {
+				if def.Name == tool {
+					found = true
+				}
+			}
+			switch {
+			case found:
+				state.LoadedTools[tool] = true
+				loaded = append(loaded, tool)
+			case !state.LoadedTools[tool]:
+				unknown = append(unknown, tool)
+			}
+		}
+		text := fmt.Sprintf("Loaded: %s. They can be called from your next step on.", strings.Join(loaded, ", "))
+		if len(unknown) > 0 {
+			text += fmt.Sprintf(" Not available: %s.", strings.Join(unknown, ", "))
+		}
+		return callResult{model: text, client: jsonText(map[string]any{"summary": fmt.Sprintf("%d tools", len(loaded))})}
+	case openPageTool:
+		var request struct {
+			Path string `json:"path"`
+		}
+		_ = json.Unmarshal(input, &request)
+		link, ok := openPagePath(request.Path, e.WorkspaceID)
+		switch {
+		case !ok:
+			return callError(fmt.Sprintf("Not opened: %s is not a page of this app.", request.Path))
+		case state.Turn.NoFollow:
+			return callResult{model: fmt.Sprintf("Not opened: after a change made without an approval card, pages are "+
+				"not opened in this message. Tell the user where to find %s.", request.Path),
+				client: jsonText(map[string]any{"notOpened": request.Path})}
+		default:
+			// the panel opens the page from this step's own result
+			return callResult{model: pageNote(e.FollowAlong, link),
+				client: jsonText(map[string]any{"url": link, "opened": e.FollowAlong})}
+		}
+	}
+	nonce := state.Nonce
+	value, err := e.Tools.Call(context.WithoutCancel(ctx), name, input)
+	if err != nil {
+		return callError(wrapUntrusted(nonce, name, err.Error()))
+	}
+	if def := e.Registry.get(name); def != nil && def.Label.Shows {
+		if link, ok := pageURL(def.Label.Page, input, value, e.WorkspaceID); ok {
+			return withNote(success(nonce, name, value), e.navigate(state, messageID, link))
+		}
+	}
+	return success(nonce, name, value)
+}
+
+// runChange runs an approved (or allowed) change. After a change the user approved on a card the page follows to
+// what it changed; after one that ran without a card ("Allow in this chat") it does not: the step's link opens it.
+func (e *Engine) runChange(ctx context.Context, state *ConversationState, messageID, callID, name string,
+	input json.RawMessage, carded bool) callResult {
+	keep := context.WithoutCancel(ctx)
+	// Saved before the effect: the approval is used up, and if the server stops during the write the model is told
+	// it may or may not have happened (never "approve it again").
+	state.Applying = callID
+	if !e.Hooks.Checkpoint(keep, state) {
+		state.Applying = ""
+		return callError("Not run: the conversation could not be saved, so the change was not made. Try again.")
+	}
+	value, err := e.Tools.Call(keep, name, input)
+	state.Applying = ""
+	if !carded {
+		// nothing moves the page for the rest of this message: a change made without a card could otherwise be
+		// opened (and shown) by a later step the user did not see coming
+		state.Turn.NoFollow = true
+	}
+	if err != nil {
+		e.Hooks.AuditChange(keep, name, "failed")
+		return callError(wrapUntrusted(state.Nonce, name, err.Error()))
+	}
+	state.Turn.Wrote = true
+	e.Hooks.AuditChange(keep, name, "applied")
+	if def := e.Registry.get(name); carded && def != nil {
+		if link, ok := pageURL(def.Label.Page, input, value, e.WorkspaceID); ok {
+			return withNote(success(state.Nonce, name, value), e.navigate(state, messageID, link))
+		}
+	}
+	return success(state.Nonce, name, value)
+}
+
+func (e *Engine) announce(state *ConversationState, messageID, callID, name string, args json.RawMessage) {
+	e.Out.toolCall(messageID, callID, name, args)
+	if message := displayMessage(state, messageID); message != nil {
+		calls, _ := message["toolCalls"].([]any)
+		message["toolCalls"] = append(calls, toolCallEntry(callID, name, args))
+	}
+}
+
+func (e *Engine) deliver(state *ConversationState, callID string, result callResult) Block {
+	e.Out.toolResult(callID, result.client)
+	state.Display = append(state.Display, toolDisplay(callID, result.client))
+	return toolResult(callID, result.model, result.isError)
+}
+
+// navigate asks the panel to open a page (it follows unless Follow along is off) and returns what the model should
+// know about it: the truth, whether it was opened or the user has a link.
+func (e *Engine) navigate(state *ConversationState, messageID, link string) string {
+	if state.Turn.NoFollow {
+		return "The app did not open this page: a change ran without an approval card in this message."
+	}
+	callID := newMessageID("nav")
+	e.announce(state, messageID, callID, "navigate", json.RawMessage(jsonText(map[string]any{"url": link})))
+	// opened false (Follow along off): the panel shows the step as a link, not as done
+	content := jsonText(map[string]any{"url": link, "opened": e.FollowAlong})
+	e.Out.toolResult(callID, content)
+	state.Display = append(state.Display, toolDisplay(callID, content))
+	return pageNote(e.FollowAlong, link)
+}
+
+// say shows a message from Orbit itself (a limit, an error), not sent to the model.
+func (e *Engine) say(state *ConversationState, text string) {
+	messageID := newMessageID("msg")
+	e.Out.textStart(messageID)
+	e.Out.textContent(messageID, text)
+	e.Out.textEnd(messageID)
+	message := assistantDisplay(messageID)
+	message["content"] = text
+	state.Display = append(state.Display, message)
+}
+
+func (e *Engine) finish() Outcome {
+	e.Out.runFinished(e.ThreadID, e.RunID, nil)
+	return OutcomeFinished
+}
+
+var outsideMarkers = []string{"http://", "https://", "//", "www.", "<img", "![", "mermaid", "@{", "url("}
+
+// plantsOutsideContent reports whether a change's text holds something that could load from outside once shown in
+// Orbit (a link, an image or a diagram, which can carry data in its address): such a change always gets a card.
+func plantsOutsideContent(input json.RawMessage) bool {
+	value, err := decodeAny(input)
+	if err != nil {
+		return true
+	}
+	var walk func(any) bool
+	walk = func(node any) bool {
+		switch v := node.(type) {
+		case string:
+			lower := strings.ToLower(v)
+			for _, marker := range outsideMarkers {
+				if strings.Contains(lower, marker) {
+					return true
+				}
+			}
+		case []any:
+			for _, item := range v {
+				if walk(item) {
+					return true
+				}
+			}
+		case map[string]any:
+			for key, item := range v {
+				if walk(key) || walk(item) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(value)
+}
+
+// pageNote is what the model is told about a page the app was asked to open: opened only when Follow along is on.
+func pageNote(followAlong bool, link string) string {
+	path, _, _ := strings.Cut(link, "?")
+	if followAlong {
+		return fmt.Sprintf("The app opened %s for the user (Follow along is on).", path)
+	}
+	return fmt.Sprintf("Not opened: Follow along is off (the user's choice, not an error), so their page stays where "+
+		"it is. A 'go there' link to %s is shown to them: say the page is ready behind that link. Do not say you "+
+		"opened it, and do not call it a failure.", path)
+}
+
+// withNote adds a note from Orbit itself after the (untrusted) tool output.
+func withNote(result callResult, note string) callResult {
+	result.model += "\n(Orbit: " + note + ")"
+	return result
+}
+
+func displayMessage(state *ConversationState, messageID string) map[string]any {
+	for i := len(state.Display) - 1; i >= 0; i-- {
+		if state.Display[i]["id"] == messageID {
+			return state.Display[i]
+		}
+	}
+	return nil
+}
+
+func success(nonce, name string, value json.RawMessage) callResult {
+	text := compactJSON(value)
+	if len(value) == 0 {
+		text = "null"
+	}
+	if len(text) > modelResultLimit {
+		cut := modelResultLimit
+		for cut > 0 && !utf8Start(text[cut]) {
+			cut--
+		}
+		text = text[:cut] + " …[truncated: ask for less, or page with a cursor]"
+	}
+	return callResult{model: wrapUntrusted(nonce, name, text), client: clientView(value)}
+}
+
+func utf8Start(b byte) bool { return b&0xC0 != 0x80 }
+
+// clientView is what the panel gets of a result: the result itself when small, else its title, link and size.
+func clientView(value json.RawMessage) string {
+	text := compactJSON(value)
+	if len(value) == 0 {
+		text = "null"
+	}
+	if len(text) <= clientResultLimit {
+		return text
+	}
+	compact := map[string]any{}
+	decoded, _ := decodeAny(value)
+	switch v := decoded.(type) {
+	case map[string]any:
+		for _, key := range []string{"id", "identifier", "title", "name", "url"} {
+			if field, ok := v[key].(string); ok {
+				compact[key] = truncateChars(field, 200)
+			}
+		}
+		// the first list field, in key order
+		keys := make([]string, 0, len(v))
+		for key := range v {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			if items, ok := v[key].([]any); ok {
+				compact["summary"] = fmt.Sprintf("%d results", len(items))
+				break
+			}
+		}
+	case []any:
+		compact["summary"] = fmt.Sprintf("%d results", len(v))
+	}
+	return jsonText(compact)
+}
+
+// repair gives every tool_use of the last assistant message a result, so a stopped run never leaves the transcript
+// in a shape the provider refuses.
+func repair(transcript []Message, applying string) []Message {
+	position := -1
+	for i := len(transcript) - 1; i >= 0; i-- {
+		if transcript[i].Role == RoleAssistant {
+			position = i
+			break
+		}
+	}
+	if position < 0 {
+		return transcript
+	}
+	ids := []string{}
+	for _, block := range transcript[position].Content {
+		if block.Type == BlockToolUse {
+			ids = append(ids, block.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return transcript
+	}
+	if position+1 == len(transcript) {
+		transcript = append(transcript, userMessage(nil))
+	}
+	next := &transcript[position+1]
+	answered := map[string]bool{}
+	for _, block := range next.Content {
+		if block.Type == BlockToolResult {
+			answered[block.ToolUseID] = true
+		}
+	}
+	missing := []Block{}
+	for _, callID := range ids {
+		if answered[callID] {
+			continue
+		}
+		text := stoppedText
+		if callID == applying {
+			text = uncertain
+		}
+		missing = append(missing, toolResult(callID, text, false))
+	}
+	// results go first in the message
+	at := 0
+	for at < len(next.Content) && next.Content[at].Type == BlockToolResult {
+		at++
+	}
+	content := append([]Block{}, next.Content[:at]...)
+	content = append(content, missing...)
+	next.Content = append(content, next.Content[at:]...)
+	return transcript
+}
+
+// gateRefusal is what the user is told when a limit stops a model request; empty when the gate is open.
+func gateRefusal(gate Gate) string {
+	switch gate {
+	case GateOpen:
+		return ""
+	case GateRateLimited:
+		return "You are sending requests faster than this workspace allows. Wait a minute and try again."
+	case GateDailyCap:
+		return "This workspace has used its Ask AI tokens for today. A workspace owner or admin can raise the " +
+			"daily limit in Settings → AI."
+	default:
+		return limitsUnavailable
+	}
+}
+
+func approvalMessage(name string, input json.RawMessage, targets []Target) string {
+	args := objectOf(input)
+	title := ""
+	for _, key := range []string{"title", "name"} {
+		if text, ok := args[key].(string); ok {
+			title = " \"" + truncateChars(text, 80) + "\""
+			break
+		}
+	}
+	if title == "" && len(targets) > 0 {
+		title = " " + truncateChars(targets[0].Value, 80)
+	}
+	return strings.ReplaceAll(name, "_", " ") + title + "?"
+}
+
+func providerErrorText(failure *ProviderError, model string) string {
+	switch failure.Kind {
+	case ErrInvalidKey:
+		return "Anthropic refused this workspace's API key. A workspace admin can replace it in Settings → AI."
+	case ErrForbidden:
+		return fmt.Sprintf("This workspace's API key may not use %s. A workspace admin can pick another model in "+
+			"Settings → AI.", model)
+	case ErrRateLimited:
+		return "Anthropic is rate limiting this workspace's API key. Try again in a minute."
+	case ErrUnavailable:
+		return "Anthropic is overloaded or unavailable right now. Try again shortly."
+	case ErrBadRequest:
+		return "Anthropic refused the request: " + failure.Detail
+	case ErrNetwork:
+		return "Orbit could not reach Anthropic. Try again shortly."
+	case ErrProtocol:
+		return "Anthropic's answer could not be read. Try again."
+	default:
+		return "Stopped."
+	}
+}

@@ -183,7 +183,7 @@ func (a *Authorized) granted() *tasks.Store {
 	if account := a.principal.ServiceAccount; account != nil {
 		token.ServiceAccount = &tasks.ServiceAccount{ID: account.ID, Name: account.Name}
 	}
-	return store.WithProjectGrant(a.principal.ProjectIDs).WithToken(token).WithRevisions()
+	return a.viaAssistant(store.WithProjectGrant(a.principal.ProjectIDs).WithToken(token).WithRevisions())
 }
 
 // Me is the credential, its workspace and its identity.

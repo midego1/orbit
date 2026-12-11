@@ -31,6 +31,8 @@ const (
 	// SQLite planner statistics of the tables whose size moved (db.Database.RefreshStatistics); nothing on
 	// Postgres.
 	statisticsRefresh = "database.statistics"
+	// assistantPurge runs hourly: it deletes the Ask AI conversations that expired.
+	assistantPurge = "assistant.purge"
 )
 
 // schedules are the instance-wide schedules that every server ensures at startup, in this order. The
@@ -52,6 +54,7 @@ var schedules = []struct {
 	{cellKeysFill, time.Hour},
 	{computedFill, time.Hour},
 	{statisticsRefresh, time.Hour},
+	{assistantPurge, time.Hour},
 }
 
 // maintenanceKind is the policy of every scheduled maintenance job: one at a time on the cluster.

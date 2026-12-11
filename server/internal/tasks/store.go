@@ -27,6 +27,8 @@ type Store struct {
 	revisions bool
 	// importing: writes notify nobody and run no sub-issue automation (tasks:import token).
 	importing bool
+	// viaAssistant: Ask AI made the write for the signed-in member (see zz_assistant.go).
+	viaAssistant bool
 }
 
 // TokenActor is the API token behind a write, for its audit rows: the token, and the service account it acts as
@@ -113,6 +115,9 @@ func (s *Store) serviceAccount() *ServiceAccount {
 // attribution is the audit actor and metadata of a write: the person, or for a service account's token none, with
 // the token and service account named in the metadata. metadata is copied, never changed.
 func (s *Store) attribution(actorID id.ID, metadata map[string]any) (*id.ID, map[string]any) {
+	if s.viaAssistant {
+		return assistantAttribution(actorID, metadata)
+	}
 	if s.token == nil {
 		return &actorID, metadata
 	}

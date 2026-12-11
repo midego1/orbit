@@ -81,6 +81,7 @@ const AREAS: Record<SettingsAreaName, SettingsArea> = {
           { to: '/settings/github', label: 'GitHub', icon: Link2 },
           // MCP setup, API tokens (every member but a guest may create a personal export token) and connected apps
           { to: '/settings/api', label: 'API & MCP', icon: Key },
+          { to: '/settings/ai', label: 'AI', icon: Cpu, permission: 'integrations.manage' },
           { to: '/settings/webhooks', label: 'Webhooks', icon: Global, permission: 'integrations.manage' },
           { to: '/settings/custom-pages', label: 'Custom pages', icon: Monitor, permission: 'workspace.update' },
         ],

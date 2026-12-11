@@ -83,8 +83,9 @@ const (
 // The default Docker bridge gateway: every container on the bridge seems to connect from it.
 var dockerGateway = netip.MustParseAddr("172.17.0.1")
 
-// Variables that scripts and tests use, not the server.
-var ignoredEnvPrefixes = []string{"ORBIT_DEV_", "ORBIT_TEST_"}
+// Variables the config does not read: those of scripts and tests, development switches, and Ask AI's (ORBIT_AI_*,
+// read by internal/assistant).
+var ignoredEnvPrefixes = []string{"ORBIT_DEV_", "ORBIT_TEST_", "ORBIT_AI_"}
 
 type Config struct {
 	Environment EnvironmentMode

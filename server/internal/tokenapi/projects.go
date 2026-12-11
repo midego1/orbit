@@ -371,7 +371,7 @@ func (a *Authorized) ungranted() *tasks.Store {
 	if a.principal.ServiceAccount != nil {
 		token.ServiceAccount = &tasks.ServiceAccount{ID: a.principal.ServiceAccount.ID, Name: a.principal.ServiceAccount.Name}
 	}
-	return a.api.tasks.WithToken(token).WithRevisions()
+	return a.viaAssistant(a.api.tasks.WithToken(token).WithRevisions())
 }
 
 func reorderItems(items []ReorderItem) ([]ReorderItem, error) {

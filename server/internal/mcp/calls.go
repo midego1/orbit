@@ -37,6 +37,12 @@ func register(name string, h handler) {
 // (before its arguments are read) and run it.
 func (c *calls) execute(ctx context.Context, principals []*apitokens.Principal, name string,
 	args map[string]json.RawMessage) (json.RawMessage, *RPCError) {
+	return c.executeAs(ctx, principals, name, args, "mcp")
+}
+
+// executeAs is execute with the audit request_id of the writes: mcp, or assistant for Ask AI (zz_assistant.go).
+func (c *calls) executeAs(ctx context.Context, principals []*apitokens.Principal, name string,
+	args map[string]json.RawMessage, requestID string) (json.RawMessage, *RPCError) {
 	principal, rpcErr := selectWorkspace(principals, name, args)
 	if rpcErr != nil {
 		return nil, rpcErr
@@ -50,7 +56,7 @@ func (c *calls) execute(ctx context.Context, principals []*apitokens.Principal, 
 		me, err := c.api.Me(ctx, principal, principals)
 		return result(me, err)
 	}
-	api, err := c.api.Authorize(ctx, principal, *scope, "mcp")
+	api, err := c.api.Authorize(ctx, principal, *scope, requestID)
 	if err != nil {
 		return toolError(err)
 	}

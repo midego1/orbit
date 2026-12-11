@@ -373,6 +373,108 @@ export type AsanaImportWorkspace = {
     projects: Array<AsanaImportProject>;
 };
 
+export type AssistantConversation = {
+    id: string;
+    /**
+     * AG-UI messages; the one with the waiting approval carries it in metadata.custom.agui.interrupts
+     */
+    messages: Array<{
+        [key: string]: unknown;
+    }>;
+    expires_at: string;
+    busy: boolean;
+};
+
+export type AssistantConversationCreated = {
+    conversation: AssistantConversation;
+};
+
+export type AssistantKeyTest = {
+    ok: boolean;
+    available?: Array<string>;
+    models?: Array<string>;
+    error?: string;
+};
+
+export type AssistantKeyTestBody = {
+    api_key?: string | null;
+};
+
+export type AssistantModelUsage = {
+    model: string;
+    long_prompt: boolean;
+    totals: AssistantUsageTotals;
+};
+
+/**
+ * The AG-UI RunAgentInput. The server reads only the last user message or the answer to the waiting approval (resume), and the context entries page and followAlong.
+ */
+export type AssistantRunInput = {
+    threadId: string;
+    runId: string;
+    messages?: Array<{
+        [key: string]: unknown;
+    }>;
+    resume?: Array<{
+        [key: string]: unknown;
+    }>;
+    context?: Array<{
+        description: string;
+        value: string;
+    }>;
+    [key: string]: unknown;
+};
+
+export type AssistantSettings = {
+    provider: string;
+    model: string;
+    models: Array<string>;
+    key: {
+        set: boolean;
+        last4: string | null;
+        source: 'workspace' | 'server' | null;
+    };
+    app_key: boolean;
+    usage: {
+        today: AssistantUsage;
+        last_30_days: AssistantUsage;
+    };
+    daily_token_cap: number;
+    max_daily_token_cap: number;
+    tokens_today: number;
+};
+
+export type AssistantSettingsBody = {
+    model: string;
+    /**
+     * A new key; absent, null or blank keeps the stored one.
+     */
+    api_key?: string | null;
+    daily_token_cap?: number | null;
+};
+
+export type AssistantStatus = {
+    conversation: null | AssistantConversation;
+    setup: 'ready' | 'no_key' | 'no_app_key';
+    can_manage: boolean;
+    model: string;
+};
+
+export type AssistantUsage = {
+    models: Array<AssistantModelUsage>;
+    total: AssistantUsageTotals;
+    estimated_cost_usd: number;
+    unpriced_requests: number;
+};
+
+export type AssistantUsageTotals = {
+    requests: number;
+    input_tokens: number;
+    output_tokens: number;
+    cache_read_tokens: number;
+    cache_write_tokens: number;
+};
+
 /**
  * A legacy attachment, cleaned: texts are Orbit Markdown, links http(s) and images https.
  */
@@ -36493,6 +36595,418 @@ export type RevokeApiTokenResponses = {
 };
 
 export type RevokeApiTokenResponse = RevokeApiTokenResponses[keyof RevokeApiTokenResponses];
+
+export type GetAssistantConversationData = {
+    body?: never;
+    headers?: {
+        /**
+         * Frontend contract identifier. Unsupported values return contract_mismatch; current value: orbit-api-v1.
+         */
+        'X-Orbit-Contract'?: string;
+    };
+    path: {
+        workspace_id: string;
+    };
+    query?: never;
+    url: '/api/v1/workspaces/{workspace_id}/assistant/conversation';
+};
+
+export type GetAssistantConversationErrors = {
+    /**
+     * invalid_proxy_headers, invalid_request
+     */
+    400: TaskProblem;
+    /**
+     * authentication_required
+     */
+    401: TaskProblem;
+    /**
+     * origin_forbidden
+     */
+    403: TaskProblem;
+    /**
+     * not_found
+     */
+    404: TaskProblem;
+    /**
+     * contract_mismatch
+     */
+    409: TaskProblem;
+    /**
+     * unavailable
+     */
+    503: TaskProblem;
+};
+
+export type GetAssistantConversationError = GetAssistantConversationErrors[keyof GetAssistantConversationErrors];
+
+export type GetAssistantConversationResponses = {
+    200: AssistantStatus;
+};
+
+export type GetAssistantConversationResponse = GetAssistantConversationResponses[keyof GetAssistantConversationResponses];
+
+export type CreateAssistantConversationData = {
+    body?: never;
+    headers?: {
+        /**
+         * Frontend contract identifier. Unsupported values return contract_mismatch; current value: orbit-api-v1.
+         */
+        'X-Orbit-Contract'?: string;
+    };
+    path: {
+        workspace_id: string;
+    };
+    query?: never;
+    url: '/api/v1/workspaces/{workspace_id}/assistant/conversations';
+};
+
+export type CreateAssistantConversationErrors = {
+    /**
+     * invalid_proxy_headers, invalid_request
+     */
+    400: TaskProblem;
+    /**
+     * authentication_required
+     */
+    401: TaskProblem;
+    /**
+     * origin_forbidden
+     */
+    403: TaskProblem;
+    /**
+     * not_found
+     */
+    404: TaskProblem;
+    /**
+     * busy, contract_mismatch
+     */
+    409: TaskProblem;
+    /**
+     * unavailable
+     */
+    503: TaskProblem;
+};
+
+export type CreateAssistantConversationError = CreateAssistantConversationErrors[keyof CreateAssistantConversationErrors];
+
+export type CreateAssistantConversationResponses = {
+    200: AssistantConversationCreated;
+};
+
+export type CreateAssistantConversationResponse = CreateAssistantConversationResponses[keyof CreateAssistantConversationResponses];
+
+export type StopAssistantRunData = {
+    body?: never;
+    headers?: {
+        /**
+         * Frontend contract identifier. Unsupported values return contract_mismatch; current value: orbit-api-v1.
+         */
+        'X-Orbit-Contract'?: string;
+    };
+    path: {
+        workspace_id: string;
+        conversation_id: string;
+    };
+    query?: never;
+    url: '/api/v1/workspaces/{workspace_id}/assistant/conversations/{conversation_id}/stop';
+};
+
+export type StopAssistantRunErrors = {
+    /**
+     * invalid_proxy_headers, invalid_request
+     */
+    400: TaskProblem;
+    /**
+     * authentication_required
+     */
+    401: TaskProblem;
+    /**
+     * origin_forbidden
+     */
+    403: TaskProblem;
+    /**
+     * not_found
+     */
+    404: TaskProblem;
+    /**
+     * contract_mismatch
+     */
+    409: TaskProblem;
+    /**
+     * unavailable
+     */
+    503: TaskProblem;
+};
+
+export type StopAssistantRunError = StopAssistantRunErrors[keyof StopAssistantRunErrors];
+
+export type StopAssistantRunResponses = {
+    204: void;
+};
+
+export type StopAssistantRunResponse = StopAssistantRunResponses[keyof StopAssistantRunResponses];
+
+export type RunAssistantData = {
+    body: AssistantRunInput;
+    headers?: {
+        /**
+         * Frontend contract identifier. Unsupported values return contract_mismatch; current value: orbit-api-v1.
+         */
+        'X-Orbit-Contract'?: string;
+    };
+    path: {
+        workspace_id: string;
+    };
+    query?: never;
+    url: '/api/v1/workspaces/{workspace_id}/assistant/run';
+};
+
+export type RunAssistantErrors = {
+    /**
+     * invalid_proxy_headers, invalid_request
+     */
+    400: TaskProblem;
+    /**
+     * authentication_required
+     */
+    401: TaskProblem;
+    /**
+     * origin_forbidden
+     */
+    403: TaskProblem;
+    /**
+     * not_found
+     */
+    404: TaskProblem;
+    /**
+     * contract_mismatch
+     */
+    409: TaskProblem;
+    /**
+     * payload_too_large
+     */
+    413: TaskProblem;
+    /**
+     * unavailable
+     */
+    503: TaskProblem;
+};
+
+export type RunAssistantError = RunAssistantErrors[keyof RunAssistantErrors];
+
+export type RunAssistantResponses = {
+    /**
+     * AG-UI events, one JSON object per data line
+     */
+    200: string;
+};
+
+export type RunAssistantResponse = RunAssistantResponses[keyof RunAssistantResponses];
+
+export type GetAssistantSettingsData = {
+    body?: never;
+    headers?: {
+        /**
+         * Frontend contract identifier. Unsupported values return contract_mismatch; current value: orbit-api-v1.
+         */
+        'X-Orbit-Contract'?: string;
+    };
+    path: {
+        workspace_id: string;
+    };
+    query?: never;
+    url: '/api/v1/workspaces/{workspace_id}/assistant/settings';
+};
+
+export type GetAssistantSettingsErrors = {
+    /**
+     * invalid_proxy_headers, invalid_request
+     */
+    400: TaskProblem;
+    /**
+     * authentication_required
+     */
+    401: TaskProblem;
+    /**
+     * forbidden, origin_forbidden
+     */
+    403: TaskProblem;
+    /**
+     * not_found
+     */
+    404: TaskProblem;
+    /**
+     * contract_mismatch
+     */
+    409: TaskProblem;
+    /**
+     * unavailable
+     */
+    503: TaskProblem;
+};
+
+export type GetAssistantSettingsError = GetAssistantSettingsErrors[keyof GetAssistantSettingsErrors];
+
+export type GetAssistantSettingsResponses = {
+    200: AssistantSettings;
+};
+
+export type GetAssistantSettingsResponse = GetAssistantSettingsResponses[keyof GetAssistantSettingsResponses];
+
+export type UpdateAssistantSettingsData = {
+    body: AssistantSettingsBody;
+    headers?: {
+        /**
+         * Frontend contract identifier. Unsupported values return contract_mismatch; current value: orbit-api-v1.
+         */
+        'X-Orbit-Contract'?: string;
+    };
+    path: {
+        workspace_id: string;
+    };
+    query?: never;
+    url: '/api/v1/workspaces/{workspace_id}/assistant/settings';
+};
+
+export type UpdateAssistantSettingsErrors = {
+    /**
+     * invalid_proxy_headers, invalid_request
+     */
+    400: TaskProblem;
+    /**
+     * authentication_required
+     */
+    401: TaskProblem;
+    /**
+     * forbidden, origin_forbidden
+     */
+    403: TaskProblem;
+    /**
+     * not_found
+     */
+    404: TaskProblem;
+    /**
+     * app_key_missing, key_unreadable, contract_mismatch
+     */
+    409: TaskProblem;
+    /**
+     * invalid_key, unknown_model, invalid_daily_token_cap, daily_token_cap_above_server_max
+     */
+    422: TaskProblem;
+    /**
+     * unavailable
+     */
+    503: TaskProblem;
+};
+
+export type UpdateAssistantSettingsError = UpdateAssistantSettingsErrors[keyof UpdateAssistantSettingsErrors];
+
+export type UpdateAssistantSettingsResponses = {
+    200: AssistantSettings;
+};
+
+export type UpdateAssistantSettingsResponse = UpdateAssistantSettingsResponses[keyof UpdateAssistantSettingsResponses];
+
+export type DeleteAssistantKeyData = {
+    body?: never;
+    headers?: {
+        /**
+         * Frontend contract identifier. Unsupported values return contract_mismatch; current value: orbit-api-v1.
+         */
+        'X-Orbit-Contract'?: string;
+    };
+    path: {
+        workspace_id: string;
+    };
+    query?: never;
+    url: '/api/v1/workspaces/{workspace_id}/assistant/settings/key';
+};
+
+export type DeleteAssistantKeyErrors = {
+    /**
+     * invalid_proxy_headers, invalid_request
+     */
+    400: TaskProblem;
+    /**
+     * authentication_required
+     */
+    401: TaskProblem;
+    /**
+     * forbidden, origin_forbidden
+     */
+    403: TaskProblem;
+    /**
+     * not_found
+     */
+    404: TaskProblem;
+    /**
+     * contract_mismatch
+     */
+    409: TaskProblem;
+    /**
+     * unavailable
+     */
+    503: TaskProblem;
+};
+
+export type DeleteAssistantKeyError = DeleteAssistantKeyErrors[keyof DeleteAssistantKeyErrors];
+
+export type DeleteAssistantKeyResponses = {
+    200: AssistantSettings;
+};
+
+export type DeleteAssistantKeyResponse = DeleteAssistantKeyResponses[keyof DeleteAssistantKeyResponses];
+
+export type TestAssistantKeyData = {
+    body: AssistantKeyTestBody;
+    headers?: {
+        /**
+         * Frontend contract identifier. Unsupported values return contract_mismatch; current value: orbit-api-v1.
+         */
+        'X-Orbit-Contract'?: string;
+    };
+    path: {
+        workspace_id: string;
+    };
+    query?: never;
+    url: '/api/v1/workspaces/{workspace_id}/assistant/settings/test';
+};
+
+export type TestAssistantKeyErrors = {
+    /**
+     * invalid_proxy_headers, invalid_request
+     */
+    400: TaskProblem;
+    /**
+     * authentication_required
+     */
+    401: TaskProblem;
+    /**
+     * forbidden, origin_forbidden
+     */
+    403: TaskProblem;
+    /**
+     * not_found
+     */
+    404: TaskProblem;
+    /**
+     * key_unreadable, contract_mismatch
+     */
+    409: TaskProblem;
+    /**
+     * unavailable
+     */
+    503: TaskProblem;
+};
+
+export type TestAssistantKeyError = TestAssistantKeyErrors[keyof TestAssistantKeyErrors];
+
+export type TestAssistantKeyResponses = {
+    200: AssistantKeyTest;
+};
+
+export type TestAssistantKeyResponse = TestAssistantKeyResponses[keyof TestAssistantKeyResponses];
 
 export type ListAuditData = {
     body?: never;
