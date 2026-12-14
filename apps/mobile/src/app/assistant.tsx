@@ -1,6 +1,6 @@
-import { router, useLocalSearchParams } from 'expo-router'
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
-import { Animated, Pressable, ScrollView, type ScrollViewInstance, type TextInputInstance, View } from 'react-native'
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AccessibilityInfo, Animated, Platform, Pressable, ScrollView, type ScrollViewInstance, type TextInputInstance, View } from 'react-native'
 
 import { Step, useNames } from '../components/assistant/AssistantSteps'
 import { appRoute, droppedNote, isOpenPrompt, suggestionsFor, webPage, type CallPart, type ChatMessage, type Run, type Suggestion } from '../data/assistant'
@@ -26,6 +26,14 @@ export default function AssistantScreen() {
   const newChat = useNewChat()
   const ready = status.data?.setup === 'ready'
   const conversation = status.data?.conversation ?? null
+
+  // back on this screen (from a page Ask AI showed): read the chat again; the app's return to the front does the same
+  const { refetch } = status
+  useFocusEffect(
+    useCallback(() => {
+      void refetch()
+    }, [refetch]),
+  )
 
   // no chat yet (first use, or the last one expired): start one
   useEffect(() => {
@@ -289,7 +297,12 @@ function StatusLine({ run }: { run: Run }) {
     const palette = assistantColors[scheme]
     return run.state === 'waiting' ? palette.waiting : run.state === 'changing' ? palette.changing : palette.thinking
   }, [run.state, scheme])
-  if (run.state === 'idle') return null
+  // VoiceOver has no live regions: the line is read out when its text changes (TalkBack reads the region below)
+  useEffect(() => {
+    if (Platform.OS === 'ios' && run.text) AccessibilityInfo.announceForAccessibility(run.text)
+  }, [run.text])
+  // the live region stays mounted while idle (empty), so a new state is announced as a change, not as a new element
+  if (run.state === 'idle') return <View accessibilityLiveRegion="polite" />
   return (
     <View accessibilityRole="text" accessibilityLiveRegion="polite" accessibilityLabel={run.text} className="border-b border-border">
       <Animated.View style={{ height: 2, backgroundColor: tone, opacity: pulse }} />
