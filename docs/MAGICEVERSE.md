@@ -22,8 +22,12 @@ named here.
 | Trigger | Tags |
 | - | - |
 | push to `magiceverse` | `magiceverse` (moves), `magiceverse-<version>-<short sha>` (fixed) |
-| push of a tag `mv-*` | `<the tag>`, `magiceverse-<version>-<short sha>`; `magiceverse` does not move |
+| push of a tag `mv-*` on a commit of `magiceverse` | `<the tag>`, `magiceverse-<version>-<short sha>`; `magiceverse` does not move. A tag on any other commit publishes nothing (the job checks it). |
 | pull request into `magiceverse`, manual run | none: tests and an amd64 test build only |
+
+The base images of upstream's `Dockerfile` are pinned by digest in `.github/magiceverse/base-images.txt` without
+changing the `Dockerfile` (buildx named contexts); the build checks the pins in its provenance, and fails when upstream
+moves to a base image that the list does not pin: add its index digest there.
 
 `<version>` is upstream's version (`apps/web/package.json`), `<short sha>` the first 7 characters of the commit of
 `magiceverse`. The digest (`sha256:…`) is in the summary of each build run.
@@ -42,6 +46,11 @@ changes without a decision.
    lists new migrations), stop Orbit, restore a backup made before the upgrade (`orbit backup list`,
    `orbit backup restore <id>`, with the same `ORBIT_APP_KEY`), then start the older image. Data written after the
    upgrade is lost. Make a backup (Admin → Backups) before you deploy an image with new migrations.
+4. **Restore test after a sync with migrations.** The fork's migrations and upstream's are numbered by date, and
+   upstream sometimes lands a migration with an older date than one it already has. A backup restore replays
+   migrations up to the highest number it recorded, so such an order can break a restore. After each sync pull
+   request that lists new migrations, run the Orbit restore test (runbook §7 of magiceverse#2354) on the new image
+   before you rely on its backups.
 
 ## Upstream sync
 
@@ -64,12 +73,13 @@ upstream sync → Run workflow):
 3. It runs the checks of `.github/workflows/magiceverse-checks.yml` on the merge: the Go tests on SQLite and Postgres,
    gofmt, vet, the OpenAPI check, web lint, build and tests, the packages, mobile types and tests, and the amd64
    image with its smoke test.
-4. Checks green: it opens or updates the pull request into `magiceverse` and sets the commit status
-   `magiceverse/upstream-sync`. The text names the upstream tag or branch and commit, its version, the newest upstream release
+4. Checks green: it opens or updates the pull request into `magiceverse`, sets the commit status
+   `magiceverse/upstream-sync` and starts *Magiceverse build* on the branch, so the pull request gets the usual checks. The text names the upstream tag or branch and commit, its version, the newest upstream release
    (`v*` tag) that the merge contains and whether that release is new, the new migrations, any change to upstream's
    workflows, and the upstream commits. Nothing merges by itself: review, then merge it with a merge commit.
-5. A conflict, red checks or a refused push: it opens or updates the issue **Upstream sync needs attention** with
-   the details and the commands to merge by hand. The next green sync closes it. After red checks the branch stays
+5. A conflict, red checks, a refused push or a pull request that cannot be opened: it opens or updates the issue
+   **Upstream sync needs attention** with the details, the branch and the commands to merge by hand (the run stays
+   red as well). The next green sync closes it. After red checks the branch stays
    pushed (no pull request), to look at.
 
 Limits:
@@ -79,23 +89,66 @@ Limits:
 - `GITHUB_TOKEN` may not push changes to `.github/workflows`. When upstream changes a workflow, the push of the sync
   branch is refused and the issue asks for a merge by hand. Check then that none of upstream's workflows runs on this
   fork's branches (today `image.yml` and `testflight.yml` run only on `main`).
-- A pull request that `GITHUB_TOKEN` opens starts no workflow: the checks ran in the sync run itself, and the commit
-  status links to it.
+- A pull request that `GITHUB_TOKEN` opens starts no workflow by itself: the checks ran in the sync run, the commit
+  status links to it, and the sync starts *Magiceverse build* on the branch with a dispatch.
+- The sync only adopts an open pull request (and only closes or updates an issue) that `github-actions` opened: a
+  person's `sync/upstream-*` branch is left alone.
 - The pull request names the release tag the merge contains, and in `release` mode how far upstream `main` is ahead.
 
 ## Runners
 
-Every job runs on Boat CI (`boat` for the tests and images, `boat-small` for the sync's git and API steps). None
-runs on GitHub-hosted runners or on self-hosted runners. If a job stays queued, Boat CI is not available for this
+Every job of the `magiceverse-*` workflows runs on Boat CI (`boat` for the tests and images, `boat-small` for the
+sync's git and API steps), never on GitHub-hosted or self-hosted runners. Upstream's `image.yml` and `testflight.yml`
+are still in the tree and use GitHub-hosted runners: they run only on `main` or by hand, and should be turned off
+(repository settings, item 6). If a job stays queued, Boat CI is not available for this
 repository: install the Boat CI GitHub App for the `midego1` account (with access to `midego1/orbit`), then run the
 job again.
 
 ## Web tests that fail upstream
 
-Some web tests fail on coollabsio/orbit `main` itself (upstream runs no web tests in CI). They are listed in
-`.github/magiceverse/web-test-known-failures.txt`; `.github/scripts/magiceverse-web-tests.sh` fails only on a test that
-is not in that list, and runs a new failure once more on its own file to tell a flaky test from a broken one. Remove a
-line when the test passes again (the run says which ones do).
+Some web tests fail on coollabsio/orbit `main` itself (upstream runs no web tests in CI), and a few of upstream's fail
+only in some runs (they depend on the order of the run). They are listed as `<file>::<test>` in
+`.github/magiceverse/web-test-known-failures.txt`. `.github/scripts/magiceverse-web-tests.py` reads bun's JUnit report
+and fails on:
+
+- every failure that is not listed (file and name: the same name in another file is not excused);
+- a test file that does not load: bun counts it as a failure, or a file, that its report does not name;
+- a failure that passes when it runs alone: it depends on the order of the run. Fix it, or, if it is upstream's test,
+  list it. The run reruns each unlisted failure alone only to say which of the two it is.
+
+Only upstream's tests belong in the list, never the fork's (`AiPage.test.tsx`, `features/assistant`). Remove a line once
+the test passes in several runs (each run lists the listed tests that passed). `magiceverse-web-tests-selftest.sh`
+tests the gate itself in CI.
+
+## Repository settings (for the owner)
+
+The workflows assume these settings of `midego1/orbit`. They are not in the repository; set them once:
+
+1. **Default branch:** Settings → General → Default branch → `magiceverse`. Without it the daily sync does not run
+   (a schedule and a dispatch run only from the default branch).
+2. **Merge button:** Settings → General → Pull Requests: keep **Allow merge commits**, turn off **Allow squash
+   merging** and **Allow rebase merging** (a squash or rebase of a sync drops upstream's history).
+3. **Protect `magiceverse`:** Settings → Rules → Rulesets → New branch ruleset, target `magiceverse`, enforcement
+   Active:
+   - Require a pull request before merging (allowed merge method: Merge).
+   - Require status checks to pass: `checks / server (Go, SQLite and Postgres)`, `checks / web, packages and mobile`
+     and `checks / image (amd64 build and smoke test)` (the sync starts the build on its branch, so sync pull requests
+     get them too).
+   - Block force pushes; restrict deletions. Do not require a linear history.
+4. **Tags `mv-*`:** Settings → Rules → Rulesets → New tag ruleset, target `mv-*`: restrict creations, updates and
+   deletions, with only the owner in the bypass list. (The build also refuses a tag that is not on `magiceverse`.)
+5. **Let the sync open its pull request:** Settings → Actions → General → Workflow permissions → turn on **Allow GitHub
+   Actions to create and approve pull requests**. It only creates the pull request; a person still reviews and merges,
+   and auto-merge stays off. Without it the sync opens the issue with the branch instead.
+6. **Turn off upstream's workflows:** `gh workflow disable image.yml --repo midego1/orbit` (Actions → Container image
+   → Disable workflow), and the same for `testflight.yml` if it shows up. Otherwise a manual run of upstream's
+   `Container image` would push `ghcr.io/midego1/orbit:latest` and others from a GitHub-hosted runner without these
+   checks.
+7. **Outside pull requests:** Settings → Actions → General → Approval for running fork pull request workflows →
+   **Require approval for all external contributors** (they would run on Boat CI).
+8. Optional: Settings → Actions → General → Actions permissions → allow only selected actions and require actions to
+   be pinned to a full-length commit SHA. Upstream's own workflows pin by tag, so they would not run (they should be
+   off anyway, see 6).
 
 ## Ask AI configuration
 

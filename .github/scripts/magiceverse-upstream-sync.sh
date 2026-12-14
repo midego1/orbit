@@ -199,7 +199,8 @@ output sha "$sha"
   echo '<details><summary>Upstream commits</summary>'
   echo
   echo '```'
-  git log --no-merges --format='%h %s' "$origin_base..$upstream" | head -n 200
+  # a backtick in a subject would end the code block early
+  git log --no-merges --format='%h %s' "$origin_base..$upstream" | head -n 200 | tr '`' "'"
   [ "$count" -le 200 ] || echo "... and $((count - 200)) more"
   echo '```'
   echo
