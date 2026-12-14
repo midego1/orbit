@@ -8,6 +8,12 @@ when bun counts more failures, or more test files, than its JUnit report names: 
 listed runs once more on its own, to say whether it is broken or depends on the order of the run; either way the
 run fails until the test is fixed or listed.
 
+Errors outside any test (bun's ` N error`: a timer or promise that throws after its test ended, printed as
+"# Unhandled error between tests") fail the run too, unless the file they surface in and their first line are listed
+as `<file>::(unhandled error) <first line>`. bun names the file that was running when the error surfaced, which need
+not be the file it came from. Not caught: an error that surfaces after bun printed its summary (bun only exits 1),
+when every failure of the run is listed.
+
 Used by .github/workflows/magiceverse-checks.yml from the repository root. The self-test is
 .github/scripts/magiceverse-web-tests-selftest.sh.
 """
@@ -22,6 +28,34 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 TEST_FILE = re.compile(r"(\.test|_test|\.spec|_spec)\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$")
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+UNHANDLED = "(unhandled error) "
+
+
+def error_count(output):
+    """bun's count of errors outside tests (the last summary); 0 when it prints none."""
+    counts = re.findall(r"^ *(\d+) errors?$", output, re.M)
+    return int(counts[-1]) if counts else 0
+
+
+def unhandled(output):
+    """Each "Unhandled error between tests" as (the file running then, the first line of the error)."""
+    found, file, waiting = [], "", False
+    for raw in output.splitlines():
+        line = ANSI.sub("", raw).strip()
+        header = re.match(r"^(?:##\[group\])?(\S+\.(?:test|spec)\.[cm]?[jt]sx?):$", line)
+        if header:
+            file = header.group(1)
+        elif "Unhandled error between tests" in line:
+            if waiting:
+                found.append((file, "(no message)"))
+            waiting = True
+        elif waiting and re.match(r"^[A-Za-z]*(Error|error)\b.*: ", line):
+            found.append((file, line))
+            waiting = False
+    if waiting:
+        found.append((file, "(no message)"))
+    return found
 
 
 def summary(output):
@@ -87,6 +121,8 @@ def main():
     args = parser.parse_args()
     web = Path(args.web)
     listed = known(args.known)
+    listed_errors = {(file, name[len(UNHANDLED):]) for file, name in listed if name.startswith(UNHANDLED)}
+    listed = {(file, name) for file, name in listed if not name.startswith(UNHANDLED)}
 
     with tempfile.TemporaryDirectory() as tmp:
         report = os.path.join(tmp, "junit.xml")
@@ -111,6 +147,13 @@ def main():
         missing = sorted(on_disk - files)
         problems.append(f"bun ran {file_count} test files, its report has {len(files)}; not in the report: "
                         + (", ".join(missing) if missing else "(unknown)"))
+    errors = error_count(output)
+    surfaced = unhandled(output)
+    if errors > len(surfaced):
+        problems.append(f"bun counts {errors} errors outside tests, but prints only {len(surfaced)} of them")
+    for file, message in sorted(set(surfaced) - listed_errors):
+        problems.append(f"{file}::{UNHANDLED}{message}: an error outside any test (a timer or promise that outlived "
+                        f"its test); fix it, or, if it is upstream's, list this line in {args.known}")
     if code != 0 and not failures and not problems:
         problems.append(f"bun test failed (exit {code}) without a failed test")
 
@@ -130,7 +173,7 @@ def main():
                             f"of the run); fix it, or, if it is upstream's test, list it in {args.known}")
 
     if problems:
-        print(output[-8000:] if new or fail_count != len(failures) else "")
+        print(output[-8000:] if new or fail_count != len(failures) or surfaced else "")
         for problem in problems:
             print(f"::error::{problem}")
         return 1
