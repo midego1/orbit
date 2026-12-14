@@ -163,6 +163,9 @@ step named `orbit_summary` whose result is `{"card": {"kind": "summary", "change
   full; the panel folds only those under Details. An argument is covered when it changes nothing or has its own line;
   title and description compare the full text, so a change past what the card shows still gets a line ("changed
   after the first 200 characters"). It is kept with the interrupt, so a reload shows the same preview.
+- An argument of a change tool that is sent as `null` or empty text clears that field (a parent detached, a repeat
+  stopped), so the card shows it as "None (cleared)" ("None" for a new item) and never leaves it out. A read tool's
+  empty arguments are left out.
 - After a change that ran without an approval, no `navigate` follows for the rest of that message.
 - Delete, trash, purge and mail tools are not available, and nothing sends anything outside the workspace.
 - The image tools (`read_task_attachment`, `read_doc_file`) are not available: Ask AI passes only structured tool

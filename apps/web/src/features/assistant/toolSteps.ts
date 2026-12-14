@@ -97,6 +97,13 @@ const FIELD_NAMES: Record<string, string> = {
   label_ids: 'Labels',
   priority: 'Priority',
   due_at: 'Due',
+  due_start_at: 'Start',
+  parent_task_id: 'Parent task',
+  duplicate_of_id: 'Duplicate of',
+  milestone_id: 'Milestone',
+  cycle_id: 'Cycle',
+  estimate: 'Estimate',
+  recurrence: 'Recurrence',
   path: 'Page',
 }
 
@@ -142,22 +149,28 @@ function asText(value: unknown): string {
   return JSON.stringify(value, null, 2)
 }
 
-/** `names` maps project and status ids to their names, so the card says "Project: Website" and not an id. */
+/** What a write call's sent `null` or empty text does: it clears the field (a parent detached, a repeat stopped). */
+export const CLEARED = 'None (cleared)'
+
+/** `names` maps project and status ids to their names, so the card says "Project: Website" and not an id. A read call
+    leaves out empty arguments; a write call shows each sent `null` or empty text: CLEARED, as it clears the field ("None" for a new item). */
 export function describeStep(tool: string, args: unknown, names?: ReadonlyMap<string, string>, serverRisk?: unknown): StepView {
   const record = args !== null && typeof args === 'object' && !Array.isArray(args) ? (args as Record<string, unknown>) : {}
   const resolve = (value: unknown): unknown =>
     typeof value === 'string' ? (names?.get(value) ?? value) : Array.isArray(value) ? value.map(resolve) : value
+  const risk: StepRisk = serverRisk === 'write' || serverRisk === 'dangerous' || serverRisk === 'read' ? serverRisk : fallbackRisk(tool)
   const fields: StepField[] = []
   const details: StepField[] = []
   for (const [key, raw] of Object.entries(record)) {
-    if (raw === undefined || raw === null || raw === '') continue
-    const value = resolve(raw)
+    if (raw === undefined) continue
+    const empty = raw === null || raw === ''
+    if (empty && risk === 'read') continue
+    const value = empty ? (tool.startsWith('create_') ? 'None' : CLEARED) : resolve(raw)
     const field = { key, label: FIELD_NAMES[key] ?? sentence(key), value: asText(value) }
     if (BOOKKEEPING.has(key) || isMachineId(value)) details.push(field)
     else fields.push(field)
   }
   const subject = ['title', 'name', 'query', 'path'].map((key) => record[key]).find((value): value is string => typeof value === 'string') ?? ''
-  const risk: StepRisk = serverRisk === 'write' || serverRisk === 'dangerous' || serverRisk === 'read' ? serverRisk : fallbackRisk(tool)
   return { title: STEP_TITLES[tool] ?? sentence(tool), subject, risk, fields, details }
 }
 

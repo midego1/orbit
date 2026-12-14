@@ -197,6 +197,25 @@ test('next to the lines of a preview, every argument it does not cover stays vis
   expect(shown.match(/high/g)?.length ?? 0).toBe(0)
 })
 
+test('a sent null clears a field, so it stays visible next to the lines of a preview', async () => {
+  // parent_task_id and recurrence set to null detach the task and stop its repeat: the card must say so
+  serve(waiting('update_task', { task_id: 't1', title: 'Ship2', parent_task_id: null, recurrence: null }, { risk: 'dangerous', allowForConversation: false, targets: [], preview: { kind: 'change', task: previewTask, changes: [{ field: 'Title', before: 'Ship it', after: 'Ship2' }], covered: ['task_id', 'expected_version', 'title'] } }))
+  const view = renderPanel()
+  const shown = await visibleOnCard(view)
+  expect(shown).toContain('Parent task')
+  expect(shown).toContain('Recurrence')
+  expect(shown.match(/None \(cleared\)/g)?.length).toBe(2)
+})
+
+test('with only cleared fields and no lines, the card still lists them', async () => {
+  serve(waiting('update_task', { task_id: 't1', estimate: null, duplicate_of_id: null }, { risk: 'dangerous', allowForConversation: false, targets: [], preview: { kind: 'change', task: previewTask, changes: [], covered: ['task_id', 'expected_version'] } }))
+  const view = renderPanel()
+  const shown = await visibleOnCard(view)
+  expect(shown).toContain('Estimate')
+  expect(shown).toContain('Duplicate of')
+  expect(shown.match(/None \(cleared\)/g)?.length).toBe(2)
+})
+
 test('a create preview keeps the arguments its card does not show visible', async () => {
   serve(waiting('create_task', { project_id: 'p1', title: 'Ship it', description: 'Write the launch post' }, { risk: 'write', allowForConversation: false, targets: [], preview: { kind: 'create', task: { ...previewTask, key: null, href: null }, covered: ['title', 'project_id'] } }))
   const view = renderPanel()

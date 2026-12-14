@@ -13,7 +13,8 @@
 // - "tasks" / "open tasks": list_tasks, then an answer that quotes the totals Orbit worked out and names a few task
 //   keys (chips);  "show GEN-1": get_task;  "list docs": list_docs;
 // - "move GEN-2 to In Progress": get_task, list_task_statuses, then update_task (an approval with before → after);
-//   "… with estimate 5" adds an argument the preview has no line for, which the card keeps visible;
+//   "… with estimate 5" adds an argument the preview has no line for, which the card keeps visible; "… and detach it"
+//   also sends parent_task_id and recurrence as null (fields it clears, which the card shows as cleared);
 //   anything else: an echo.
 
 const port = Number(process.argv[2] ?? 18_960)
@@ -108,7 +109,7 @@ function answer(messages: Message[]): Response {
       const task = unwrap(content) as { identifier?: string } | null
       return say(`Created ${task?.identifier ?? 'the task'}.`)
     }
-    const move = asked.match(/^move ([A-Z][A-Z0-9_]*-\d+) to (.+?)(?: with estimate (\d+))?$/i)
+    const move = asked.match(/^move ([A-Z][A-Z0-9_]*-\d+) to (.+?)(?: with estimate (\d+))?( and detach it)?$/i)
     if (move && name === 'get_task') {
       const task = unwrap(content) as { project_id?: string } | null
       return task?.project_id ? call('list_task_statuses', { project_id: task.project_id }) : say('I could not find that task.')
@@ -118,7 +119,8 @@ function answer(messages: Message[]): Response {
       const statuses = (unwrap(content) as { items?: { id: string; name: string }[] } | null)?.items ?? []
       const status = statuses.find((item) => item.name.toLowerCase() === move[2].trim().toLowerCase())
       const estimate = move[3] ? { estimate: Number(move[3]) } : {}
-      return status ? call('update_task', { task_id: task.id, expected_version: task.version, status_id: status.id, ...estimate }, `I'll move ${move[1].toUpperCase()} to ${status.name}. It needs your approval.`) : say(`There is no status ${move[2]}.`)
+      const detach = move[4] ? { parent_task_id: null, recurrence: null } : {}
+      return status ? call('update_task', { task_id: task.id, expected_version: task.version, status_id: status.id, ...estimate, ...detach }, `I'll move ${move[1].toUpperCase()} to ${status.name}. It needs your approval.`) : say(`There is no status ${move[2]}.`)
     }
     if (name === 'update_task') {
       const task = unwrap(content) as { identifier?: string } | null
