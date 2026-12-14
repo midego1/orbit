@@ -106,18 +106,18 @@ func namesMention(text, token string) bool {
 }
 
 // resolveMentions reads every mention again as the member: the server's own reads (Lookup), not steps of the
-// conversation. One that fails (not found, not visible, a tool error) is left out. Stop ends the reads, and after
-// mentionResolveTime the message goes without the rest.
-func (e *Engine) resolveMentions(ctx context.Context, requested []MentionRequest) []Mention {
+// conversation. One that fails (not found, not visible, a tool error) is left out, and counted in dropped, so the
+// member and the model are told. Stop ends the reads, and after mentionResolveTime the message goes without the rest.
+func (e *Engine) resolveMentions(ctx context.Context, requested []MentionRequest) (resolved []Mention, dropped int) {
 	if len(requested) == 0 {
-		return nil
+		return nil, 0
 	}
 	ctx, cancel := context.WithTimeout(ctx, mentionResolveTime)
 	defer cancel()
 	out := []Mention{}
 	for _, mention := range requested {
 		if ctx.Err() != nil {
-			return nil
+			return nil, len(requested)
 		}
 		var key, name string
 		found := false
@@ -145,6 +145,7 @@ func (e *Engine) resolveMentions(ctx context.Context, requested []MentionRequest
 			}
 		}
 		if !found {
+			dropped++
 			continue
 		}
 		if name == "" {
@@ -153,9 +154,20 @@ func (e *Engine) resolveMentions(ctx context.Context, requested []MentionRequest
 		out = append(out, Mention{Kind: mention.Kind, ID: mention.ID, Key: key, Name: name, Token: mention.Token})
 	}
 	if ctx.Err() != nil {
-		return nil
+		return nil, len(requested)
 	}
-	return out
+	return out, dropped
+}
+
+// mentionsDroppedText tells the model that some of the message's mentions were left out, without naming them.
+func mentionsDroppedText(dropped int) string {
+	what, it, was := "1 item the user named with @ was", "it", "it was"
+	if dropped > 1 {
+		what, it, was = fmt.Sprintf("%d items the user named with @ were", dropped), "them", "they were"
+	}
+	return fmt.Sprintf("<mentions-dropped>%s not accessible with the user's access (missing, or not visible to "+
+		"them), so Orbit left %s out. Do not guess what %s; if it matters, say you could not open %s."+
+		"</mentions-dropped>", what, it, was, it)
 }
 
 // jsonString is text as a JSON string: quotes and line breaks stay inside it.

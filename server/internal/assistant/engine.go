@@ -77,7 +77,24 @@ type Input struct {
 	Approved    bool
 	// AllowForConversation: "Allow this action for this conversation" (structured changes only).
 	AllowForConversation bool
+	// Items, for a batch: the ids of the items the user approved (the server's own ids of the waiting batch). Nil
+	// when the answer named none.
+	Items []string
 }
+
+// maxBatch is the most changes one propose_changes batch may hold.
+const maxBatch = 20
+
+// changeMode is how a change runs: after its own approval card (the page follows), as part of an approved batch (no
+// page moves; the summary links each change), or allowed for the chat without a card (no page moves for the rest of
+// the message).
+type changeMode int
+
+const (
+	changeCarded changeMode = iota + 1
+	changeBatch
+	changeAllowed
+)
 
 // Outcome is how a run ended.
 type Outcome int
@@ -121,8 +138,10 @@ const (
 	notRunText    = "Not run: an earlier action in the same step waited for the user, who moved on."
 	notRunAfterNo = "Not run: the user did not approve an earlier action in the same step, so the rest of that step " +
 		"was not run either. Ask the user before you try any of it again."
-	stoppedText = "Not run: the user stopped the run."
-	uncertain   = "The server stopped while this approved change ran, so it may or may not have been made. Read the " +
+	stoppedText       = "Not run: the user stopped the run."
+	batchDeclinedText = "The user declined this whole batch, so NONE of its changes were made. Do not try them " +
+		"again and do not try another way to get the same result; ask the user what they want instead."
+	uncertain = "The server stopped while this approved change ran, so it may or may not have been made. Read the " +
 		"item to check before you do anything else; do not repeat the change without asking the user."
 	modelResultLimit  = 20_000
 	clientResultLimit = 4_000
@@ -188,16 +207,20 @@ func (e *Engine) Run(ctx context.Context, state *ConversationState, input Input)
 		e.Hooks.Checkpoint(keep, state)
 	} else {
 		// the member's mentions, read again with their own access before the first model step
-		mentions := e.resolveMentions(ctx, input.Mentions)
+		mentions, dropped := e.resolveMentions(ctx, input.Mentions)
 		if ctx.Err() != nil {
 			return OutcomeCancelled
 		}
-		e.startMessage(state, input.Text, input.Page, mentions)
+		if dropped > 0 {
+			// the panel tells the member under their message
+			e.Out.emit(Event{"type": "CUSTOM", "name": "orbit.mentions_dropped", "value": map[string]any{"count": dropped}})
+		}
+		e.startMessage(state, input.Text, input.Page, mentions, dropped)
 	}
 	return e.modelLoop(ctx, state, deadline)
 }
 
-func (e *Engine) startMessage(state *ConversationState, text, page string, mentions []Mention) {
+func (e *Engine) startMessage(state *ConversationState, text, page string, mentions []Mention, dropped int) {
 	content := []Block{}
 	// A call still waiting for approval is answered as "moved on", with the rest of its turn.
 	if pending := state.Pending; pending != nil {
@@ -217,6 +240,14 @@ func (e *Engine) startMessage(state *ConversationState, text, page string, menti
 	if described := mentionsText(state.Nonce, mentions); described != "" {
 		content = append(content, textBlock(described))
 	}
+	if dropped > 0 {
+		content = append(content, textBlock(mentionsDroppedText(dropped)))
+	}
+	// what the user did in the panel since (an undo): Orbit's own words, built from task keys only
+	for _, note := range state.Notes {
+		content = append(content, textBlock("<orbit-note>"+note+"</orbit-note>"))
+	}
+	state.Notes = nil
 	content = append(content, textBlock(text))
 	// a user turn that is already last (the results of a stopped run, or of a chat switched away from) takes the
 	// message too, so user and assistant turns keep alternating
@@ -226,9 +257,17 @@ func (e *Engine) startMessage(state *ConversationState, text, page string, menti
 		state.Transcript = append(state.Transcript, userMessage(content))
 	}
 	message := userDisplay(newMessageID("user"), text)
+	metadata := map[string]any{}
 	if shown := mentionsDisplay(mentions); len(shown) > 0 {
 		// the panel shows these "@label" texts of the message as chips
-		message["metadata"] = map[string]any{"mentions": shown}
+		metadata["mentions"] = shown
+	}
+	if dropped > 0 {
+		// and a note under the message that some mentions were left out
+		metadata["mentionsDropped"] = dropped
+	}
+	if len(metadata) > 0 {
+		message["metadata"] = metadata
 	}
 	state.Display = append(state.Display, message)
 	state.Turn = TurnState{}
@@ -244,6 +283,14 @@ func (e *Engine) resume(ctx context.Context, state *ConversationState, input Inp
 		e.Out.runError("This approval is no longer current; reload the conversation.", "stale_approval")
 		return 0, nil, false
 	}
+	// The client only names which of the server's own items it approves; a list that does not fit the waiting
+	// approval (an id it does not have, a repeat, none at all, or items for a single change) runs nothing.
+	batch := pending.Batch != nil
+	if (batch && input.Approved && !validSelection(pending.Batch, input.Items)) || (!batch && input.Items != nil) {
+		e.Out.runError("That selection does not match the changes waiting for your approval; reload the "+
+			"conversation.", "invalid_selection")
+		return 0, nil, false
+	}
 	state.Pending = nil
 	keep := context.WithoutCancel(ctx)
 	// What this run shows (the page it opens, the calls after the approved one) goes in a message of its own: the
@@ -252,6 +299,24 @@ func (e *Engine) resume(ctx context.Context, state *ConversationState, input Inp
 	state.Display = append(state.Display, assistantDisplay(messageID))
 	results := append([]Block{}, pending.Results...)
 	queue := pending.Queue
+	if batch {
+		var result callResult
+		switch {
+		case timestamp.Now().Int64() > pending.ExpiresAt:
+			result = callResult{model: expiredText, client: jsonText(map[string]any{"expired": true}), declined: true}
+		case !input.Approved:
+			for _, item := range pending.Batch {
+				e.Hooks.AuditChange(keep, item.Tool, "declined")
+			}
+			result = callResult{model: batchDeclinedText, client: jsonText(map[string]any{"declined": true}),
+				declined: true}
+		default:
+			result = e.applyBatch(ctx, state, messageID, pending.ToolUseID, pending.Batch, input.Items)
+		}
+		results = append(results, e.deliver(state, pending.ToolUseID, result))
+		outcome, results := e.continueTurnResults(ctx, state, messageID, queue, results, result.declined)
+		return outcome, results, true
+	}
 	var result callResult
 	switch {
 	case timestamp.Now().Int64() > pending.ExpiresAt:
@@ -263,10 +328,17 @@ func (e *Engine) resume(ctx context.Context, state *ConversationState, input Inp
 		if input.AllowForConversation && pending.Risk == RiskWrite && !e.Registry.freeText(pending.Name) {
 			state.AllowedTools[pending.Name] = true
 		}
-		result = e.runChange(ctx, state, messageID, pending.ToolUseID, pending.Name, pending.Input, true)
+		result = e.runChange(ctx, state, messageID, pending.ToolUseID, pending.Name, pending.Input, changeCarded)
 	}
 	results = append(results, e.deliver(state, pending.ToolUseID, result))
-	if result.declined {
+	outcome, results := e.continueTurnResults(ctx, state, messageID, queue, results, result.declined)
+	return outcome, results, true
+}
+
+// continueTurnResults runs the rest of the model turn after an answered approval, in the resumed run's own message.
+func (e *Engine) continueTurnResults(ctx context.Context, state *ConversationState, messageID string,
+	queue, results []Block, declined bool) (toolsOutcome, []Block) {
+	if declined {
 		// the calls after a "no" are not run without asking, even ones allowed for the chat
 		for _, block := range queue {
 			if block.Type == BlockToolUse {
@@ -285,7 +357,7 @@ func (e *Engine) resume(ctx context.Context, state *ConversationState, input Inp
 			break
 		}
 	}
-	return outcome, results, true
+	return outcome, results
 }
 
 func (e *Engine) modelLoop(ctx context.Context, state *ConversationState, deadline time.Time) Outcome {
@@ -470,6 +542,28 @@ func (e *Engine) runTools(ctx context.Context, state *ConversationState, message
 				"Call it again with shorter input.")
 		case len(block.Input) == 0:
 			result = callError(jsonText(map[string]any{"INVALID_JSON": block.Raw}))
+		case block.Name == proposeChangesTool:
+			items, risk, refusal := e.propose(state, block.Input)
+			switch {
+			case refusal != "":
+				result = callError(refusal)
+			// each change of a batch counts toward the message's tool calls (the batch itself already did)
+			case state.Turn.ToolCalls+len(items)-1 > e.Limits.MaxToolCalls:
+				result = callError(fmt.Sprintf("Not run: one message may make at most %d tool calls, and this "+
+					"batch's %d changes would pass that. Propose fewer changes, or answer the user with what you "+
+					"have.", e.Limits.MaxToolCalls, len(items)))
+			default:
+				state.Turn.ToolCalls += len(items) - 1
+				switch e.pauseBatch(ctx, state, messageID, block, items, risk, queue, results) {
+				case toolsPaused:
+					return toolsPaused, results
+				case toolsCancelled:
+					return toolsCancelled, notRun(results, block, queue, stoppedText)
+				default:
+					e.say(state, "Ask AI could not save this approval, so it stopped here. Try again.")
+					return toolsCancelled, notRun(results, block, queue, unsavedText)
+				}
+			}
 		default:
 			risk, known := e.Registry.risk(block.Name)
 			switch {
@@ -480,7 +574,7 @@ func (e *Engine) runTools(ctx context.Context, state *ConversationState, message
 			// allowed for the chat, unless its text could load something from outside once shown
 			case risk == RiskWrite && state.AllowedTools[block.Name] && !e.Registry.freeText(block.Name) &&
 				!plantsOutsideContent(block.Input):
-				result = e.runChange(ctx, state, messageID, block.ID, block.Name, block.Input, false)
+				result = e.runChange(ctx, state, messageID, block.ID, block.Name, block.Input, changeAllowed)
 			default:
 				switch e.pause(ctx, state, messageID, block, risk, queue, results) {
 				case toolsPaused:
@@ -515,7 +609,8 @@ func notRun(results []Block, block Block, queue []Block, text string) []Block {
 func (e *Engine) pause(ctx context.Context, state *ConversationState, messageID string, block Block, risk Risk,
 	queue, results []Block) toolsOutcome {
 	expiresAt := timestamp.Now().Int64() + e.Limits.ApprovalTTL.Milliseconds()
-	interruptID := "approve:" + block.ID
+	// a server-made part as well: a model that repeats a tool_use id can never meet an older approval
+	interruptID := "approve:" + block.ID + ":" + newNonce()
 	// what the change acts on, named as the member sees it: the card shows these first
 	targets := []Target{}
 	lookup, cancel := context.WithTimeout(ctx, targetsTimeout)
@@ -640,8 +735,15 @@ func (e *Engine) runRead(ctx context.Context, state *ConversationState, messageI
 // runChange runs an approved (or allowed) change. After a change the user approved on a card the page follows to
 // what it changed; after one that ran without a card ("Allow in this chat") it does not: the step's link opens it.
 func (e *Engine) runChange(ctx context.Context, state *ConversationState, messageID, callID, name string,
-	input json.RawMessage, carded bool) callResult {
+	input json.RawMessage, mode changeMode) callResult {
 	keep := context.WithoutCancel(ctx)
+	// what an undo would set back: the task as it is right before the update, read by the server
+	var before map[string]any
+	if name == "update_task" {
+		readCtx, cancelRead := context.WithTimeout(keep, targetsTimeout)
+		before, _ = e.lookup(readCtx, "get_task", map[string]any{"task_id": objectOf(input)["task_id"]}).(map[string]any)
+		cancelRead()
+	}
 	// Saved before the effect: the approval is used up, and if the server stops during the write the model is told
 	// it may or may not have happened (never "approve it again").
 	state.Applying = callID
@@ -651,7 +753,7 @@ func (e *Engine) runChange(ctx context.Context, state *ConversationState, messag
 	}
 	value, err := e.Tools.Call(keep, name, input)
 	state.Applying = ""
-	if !carded {
+	if mode == changeAllowed {
 		// nothing moves the page for the rest of this message: a change made without a card could otherwise be
 		// opened (and shown) by a later step the user did not see coming
 		state.Turn.NoFollow = true
@@ -670,9 +772,28 @@ func (e *Engine) runChange(ctx context.Context, state *ConversationState, messag
 	if def := e.Registry.get(name); def != nil {
 		link, linked = pageURL(def.Label.Page, name, input, value, e.WorkspaceID)
 	}
-	state.Turn.Changes = append(state.Turn.Changes, changeEntry(name, input, decoded, card, link))
+	entry := changeEntry(name, input, decoded, card, link)
+	now := timestamp.Now().Int64()
+	var record *UndoRecord
+	if task, _ := decoded.(map[string]any); task != nil {
+		switch {
+		case name == "create_task":
+			record = recordCreate(task, entry["key"], now)
+		case name == "update_task" && before != nil:
+			record = recordUpdate(input, before, task, entry["key"], now)
+		}
+	}
+	switch {
+	case record != nil:
+		entry["undo"] = map[string]any{"id": record.ID, "state": string(UndoAvailable)}
+		remember(state, *record)
+	case name == "update_task":
+		// the summary says why this one has no Undo
+		entry["noUndo"] = noUndoReason(input)
+	}
+	state.Turn.Changes = append(state.Turn.Changes, entry)
 	result := success(state.Nonce, name, value)
-	if carded && linked {
+	if mode == changeCarded && linked {
 		result = withNote(result, e.navigate(state, messageID, link))
 	}
 	return withCard(result, card)

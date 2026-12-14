@@ -14025,6 +14025,20 @@ export type AssistantChatModel = {
     models: Array<string>;
 };
 
+export type AssistantUndoBody = {
+    ids: Array<string>;
+};
+
+export type AssistantUndoResult = {
+    id: string;
+    outcome: 'undone' | 'conflict' | 'expired' | 'already_undone' | 'not_found' | 'uncertain' | 'failed';
+    message: string;
+};
+
+export type AssistantUndoResults = {
+    results: Array<AssistantUndoResult>;
+};
+
 export type PublicCreateExportData = {
     body: PublicCreateExportBody;
     headers?: {
@@ -37863,6 +37877,61 @@ export type StopAssistantRunResponses = {
 };
 
 export type StopAssistantRunResponse = StopAssistantRunResponses[keyof StopAssistantRunResponses];
+
+export type UndoAssistantChangesData = {
+    body: AssistantUndoBody;
+    headers?: {
+        /**
+         * Frontend contract identifier. Unsupported values return contract_mismatch; current value: orbit-api-v1.
+         */
+        'X-Orbit-Contract'?: string;
+    };
+    path: {
+        workspace_id: string;
+        conversation_id: string;
+    };
+    query?: never;
+    url: '/api/v1/workspaces/{workspace_id}/assistant/conversations/{conversation_id}/undo';
+};
+
+export type UndoAssistantChangesErrors = {
+    /**
+     * invalid_proxy_headers, invalid_request
+     */
+    400: TaskProblem;
+    /**
+     * authentication_required
+     */
+    401: TaskProblem;
+    /**
+     * origin_forbidden
+     */
+    403: TaskProblem;
+    /**
+     * not_found
+     */
+    404: TaskProblem;
+    /**
+     * busy, contract_mismatch, read_only
+     */
+    409: TaskProblem;
+    /**
+     * invalid_ids
+     */
+    422: TaskProblem;
+    /**
+     * unavailable
+     */
+    503: TaskProblem;
+};
+
+export type UndoAssistantChangesError = UndoAssistantChangesErrors[keyof UndoAssistantChangesErrors];
+
+export type UndoAssistantChangesResponses = {
+    200: AssistantUndoResults;
+};
+
+export type UndoAssistantChangesResponse = UndoAssistantChangesResponses[keyof UndoAssistantChangesResponses];
 
 export type RunAssistantData = {
     body: AssistantRunInput;

@@ -1,5 +1,5 @@
 // Ask AI's server API: the member's current conversation, their history of earlier ones (kept on the server for 30
-// days, for that member only), a new chat, Stop, the chat's model, and the workspace's AI settings (bring your own key,
+// days, for that member only), a new chat, Stop, the chat's model, Undo of Ask AI's changes, and the workspace's AI settings (bring your own key,
 // the model, the models members may pick per chat, the daily token limit and the usage) for Settings → AI. Runs themselves go over AG-UI (`POST …/assistant/run`,
 // AssistantPanel.tsx).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -17,9 +17,10 @@ import {
   setAssistantChatModel,
   stopAssistantRun,
   testAssistantKey,
+  undoAssistantChanges,
   updateAssistantSettings,
 } from '@orbit/api/generated/sdk.gen'
-import type { AssistantConversation, AssistantConversationPage, AssistantConversationSummary, AssistantSettings, AssistantStatus, AssistantUsage } from '@orbit/api/generated/types.gen'
+import type { AssistantConversation, AssistantConversationPage, AssistantConversationSummary, AssistantSettings, AssistantStatus, AssistantUndoResult, AssistantUsage } from '@orbit/api/generated/types.gen'
 import { ApiProblem } from '@orbit/api/problem'
 
 export type AiSettings = AssistantSettings
@@ -88,6 +89,22 @@ export async function stopConversation(workspaceId: string, conversationId: stri
 export async function setChatModel(workspaceId: string, conversationId: string, model: string): Promise<{ model: string; models: string[] }> {
   const { data } = await setAssistantChatModel({ client: apiClient, path: { workspace_id: workspaceId, conversation_id: conversationId }, body: { model }, throwOnError: true })
   return required(data)
+}
+
+/** What one undo did: `undone`, or why not (`conflict`, `expired`, `already_undone`, `not_found`, `uncertain`,
+    `failed`), with a message to show as plain text. */
+export type UndoResult = AssistantUndoResult
+
+/** Undoes changes Ask AI made in the member's open chat (the server checks they are the member's own and unchanged
+    since). */
+export async function undoChanges(workspaceId: string, conversationId: string, ids: string[]): Promise<{ results: UndoResult[] }> {
+  try {
+    const { data } = await undoAssistantChanges({ client: apiClient, path: { workspace_id: workspaceId, conversation_id: conversationId }, body: { ids }, throwOnError: true })
+    return required(data)
+  } catch (error) {
+    // a busy chat or an earlier one says why in its own words
+    throw new Error(assistantProblem(error, 'Not undone. Try again.'))
+  }
 }
 
 /** The problem's own text for the errors this API explains (a bad key, a limit too high), else fallback. */

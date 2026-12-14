@@ -185,3 +185,14 @@ Environment (all optional; see `docs/assistant.md` and `docs/operations.md`):
 
 Without a server-wide key, a workspace owner or admin saves the workspace's key (behind the gateway: its LiteLLM
 virtual key) in **Settings → AI**.
+
+## Upstream candidates
+
+Changes worth offering to upstream rather than keeping in the fork:
+
+- **`list_tasks` filters** (the Rust branch's `c45ba7ff`, not ported here): `assignee_id` (a user id, `me` for the
+  member the connection acts for, resolved from the connection, or `none`), `status_id`, `priority`, `due_before`,
+  `due_after` and `has_due_date`, all combined, on the MCP tool and so for Ask AI. Today Ask AI can only page through
+  `list_tasks` and filter by project, query, parent, milestone and cycle, so "my overdue tasks" reads more than it
+  needs. It is a change to the MCP server (`server/internal/mcp/tools_tasks.go`, `docs/mcp.md`) that every MCP client
+  would use, so it belongs upstream; Ask AI's prompt then only names the filters.

@@ -19,7 +19,7 @@ import {
   type ThreadHistoryAdapter,
   type ToolCallMessagePartProps,
 } from '@assistant-ui/react'
-import { fromAgUiMessages, useAgUiInterrupts, useAgUiRuntime } from '@assistant-ui/react-ag-ui'
+import { fromAgUiMessages, useAgUiInterrupts, useAgUiRuntime, useAgUiSubmitInterruptResponses } from '@assistant-ui/react-ag-ui'
 import { ArrowLeft, ArrowUpRight, Clock, Copy, Edit2, Eye, EyeSlash, Maximize4, Minimize, Sparkles, TickCircle, CloseCircle, PauseCircle, Xmark } from 'reicon-react'
 import { cn } from 'cn'
 import { InfoTip } from '@/components/common/InfoTip'
@@ -35,17 +35,19 @@ import { useFollowGuard } from './followGuard'
 import { deriveRun, IDLE_RUN } from './assistantRunState'
 import { AssistantStatusLine } from './AssistantRunIndicators'
 import { CONTRACT_ID } from '@/api/client'
-import { assistantKeys, assistantProblem, assistantRunUrl, continueConversation, fetchAssistantStatus, modelName, openConversation, setChatModel, startConversation, stopConversation, type AssistantConversation, type AssistantStatus, type ConversationSummary } from './api'
+import { assistantKeys, assistantProblem, assistantRunUrl, continueConversation, fetchAssistantStatus, modelName, openConversation, setChatModel, startConversation, stopConversation, undoChanges, type AssistantConversation, type AssistantStatus, type ConversationSummary } from './api'
 import { ChatModelPicker, type ChatModels } from './ChatModelPicker'
 import { AssistantHistory } from './AssistantHistory'
 import { chatTitle } from './history'
-import { PreviewCard, ResultCard, SummaryCard } from './AssistantCards'
+import { Fields, PreviewCard, ResultCard, SummaryCard } from './AssistantCards'
+import { BatchApprovalCard } from './BatchApprovalCard'
+import { UndoContext, type UndoChanges } from './undoContext'
 import { TaskChipContext, taskChipRun } from './taskChipRun'
-import { knownTasks, readCard, readPreview, readTargets, resultsKey, SUMMARY_TOOL, type ApprovalPreview } from './cards'
+import { BATCH_TOOL, knownTasks, outcomeLine, readBatch, readBatchResult, readCard, readPreview, readTargets, resultsKey, SUMMARY_TOOL, type ApprovalPreview } from './cards'
 import { AssistantComposer, MentionChip } from './AssistantComposer'
 import { mentionSegments, readMentions, serializeMentions, suggestionsFor, type Mention } from './composer'
 import { useAskDraft } from './useAskDraft'
-import { appPath, describeStep, notOpened, pageTargets, parseToolResult, resultLine, stepOutcome, type StepField, type StepOutcome, type StepView } from './toolSteps'
+import { appPath, approvalLayout, describeStep, notOpened, pageTargets, parseToolResult, resultLine, stepOutcome, type StepField, type StepOutcome, type StepView } from './toolSteps'
 
 /** True inside an earlier conversation shown read-only: no step there can answer an approval. */
 const ReadOnlyContext = createContext(false)
@@ -375,9 +377,13 @@ function ConversationRuntime({ workspaceId, conversation, chatModels, onModelFal
       if (/ended|start a new chat/i.test(error.message)) onGone()
     },
   })
+  // Undo is a request of the member's own, to the server; the model has no part in it
+  const undo = useMemo<UndoChanges>(() => async (ids) => (await undoChanges(workspaceId, conversation.id, ids)).results, [workspaceId, conversation.id])
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ReadOnlyContext value={!!earlier}>
+        {/* an earlier chat of the history is read-only: no Undo there */}
+        <UndoContext value={earlier ? null : undo}>
         <Thread
           chatModels={earlier ? undefined : chatModels}
           onClose={onClose}
@@ -391,6 +397,7 @@ function ConversationRuntime({ workspaceId, conversation, chatModels, onModelFal
           clearError={() => setRunError(null)}
           onStop={() => void stopConversation(workspaceId, conversation.id).catch(() => {})}
         />
+        </UndoContext>
       </ReadOnlyContext>
     </AssistantRuntimeProvider>
   )
@@ -698,12 +705,30 @@ function Message({ role }: { role: string }) {
 
 function UserText({ text }: { text: string }) {
   const mentions = useAuiState((s) => s.message.metadata?.custom?.mentions)
+  // how many mentions the server could not open with the member's access: stored on the message, or, live, the
+  // run's CUSTOM event (a data part of the answer that follows the message)
+  const stored = useAuiState((s) => s.message.metadata?.custom?.mentionsDropped)
+  const live = useAuiState((s) => {
+    const at = s.thread.messages.findIndex((message) => message.id === s.message.id)
+    const answer = at >= 0 ? s.thread.messages[at + 1] : undefined
+    if (answer?.role !== 'assistant') return undefined
+    const part = answer.content.find((entry) => entry.type === 'data' && entry.name === 'orbit.mentions_dropped')
+    return part?.type === 'data' ? (part.data as { count?: unknown } | null)?.count : undefined
+  })
+  const dropped = [stored, live].find((count): count is number => typeof count === 'number' && Number.isInteger(count) && count > 0) ?? 0
   // plain text only: a mention is the user's own "@label" text, shown as a chip
   const segments = useMemo(() => mentionSegments(text, readMentions(mentions)), [text, mentions])
   return (
-    <p className="rounded-lg bg-muted px-3 py-2 text-[0.8125rem] whitespace-pre-wrap text-foreground">
-      {segments.map((segment, index) => (segment.mention ? <MentionChip key={index} kind={segment.mention} label={segment.text} className="mx-px" /> : <span key={index}>{segment.text}</span>))}
-    </p>
+    <>
+      <p className="rounded-lg bg-muted px-3 py-2 text-[0.8125rem] whitespace-pre-wrap text-foreground">
+        {segments.map((segment, index) => (segment.mention ? <MentionChip key={index} kind={segment.mention} label={segment.text} className="mx-px" /> : <span key={index}>{segment.text}</span>))}
+      </p>
+      {dropped ? (
+        <p data-mentions-dropped className="mt-1 text-right text-[0.6875rem] text-muted-foreground">
+          {dropped === 1 ? 'Ask AI could not open 1 mention with your access, so it was left out.' : `Ask AI could not open ${dropped} mentions with your access, so they were left out.`}
+        </p>
+      ) : null}
+    </>
   )
 }
 
@@ -776,6 +801,7 @@ function Step(props: ToolCallMessagePartProps) {
   const { toolName, args, respondToApproval } = props
   const navigate = useNavigate()
   const names = useNames()
+  const submit = useAgUiSubmitInterruptResponses()
   const result = parseToolResult(props.result)
   const outcome = stepOutcome({ approval: props.approval, result, isError: props.isError, status: props.status })
   // an earlier chat is read-only: a call that still waits shows as a step, without Approve or Decline
@@ -786,6 +812,11 @@ function Step(props: ToolCallMessagePartProps) {
   // the server's card of this result (or the summary at the end of a message), never built from the model's text
   const card = outcome === 'done' ? readCard(result, toolName) : null
   if (toolName === SUMMARY_TOOL) return card?.kind === 'summary' ? <SummaryCard card={card} /> : null
+  // several changes proposed together: the server's stored items, one checkbox each; the answer names ids only
+  const batch = toolName === BATCH_TOOL ? readBatch(interrupt?.metadata?.batch) : null
+  if (outcome === 'waiting' && batch && interrupt && !readOnly) {
+    return <BatchApprovalCard items={batch} names={names} onDecide={(decision) => submit([{ interruptId: interrupt.id, status: 'resolved', payload: decision }])} />
+  }
   if (outcome === 'waiting' && !readOnly) {
     return (
       <ApprovalCard
@@ -800,7 +831,8 @@ function Step(props: ToolCallMessagePartProps) {
   const linkOnly = outcome === 'done' && notOpened(toolName, result)
   // only a link the server sent back opens a page, never one from the call's own arguments
   const open = outcome === 'done' && result !== null && typeof result === 'object' ? appPath((result as { url?: unknown }).url) : null
-  const line = outcome === 'declined' ? '' : card?.kind === 'tasks' ? (card.totals.tasks === 1 ? '1 result' : `${card.totals.tasks} results`) : resultLine(result)
+  const batchResult = toolName === BATCH_TOOL && outcome === 'done' ? readBatchResult(result) : null
+  const line = outcome === 'declined' ? '' : card?.kind === 'tasks' ? (card.totals.tasks === 1 ? '1 result' : `${card.totals.tasks} results`) : batchResult ? outcomeLine(batchResult) : resultLine(result)
   const note = line === view.subject || linkOnly ? '' : line
   const isChange = view.risk !== 'read'
   return (
@@ -839,23 +871,6 @@ function Step(props: ToolCallMessagePartProps) {
   )
 }
 
-function Fields({ fields, className }: { fields: StepField[]; className?: string }) {
-  return (
-    <dl className={cn('grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-md bg-muted/60 px-3 py-2 text-xs', className)}>
-      {fields.map((field) => (
-        <div key={field.label} className="contents">
-          <dt className="text-muted-foreground">{field.label}</dt>
-          {/* plain text, never rendered: fences and HTML stay visible */}
-          <dd className="max-h-60 min-w-0 overflow-y-auto font-mono break-words whitespace-pre-wrap text-foreground">{field.value}</dd>
-        </div>
-      ))}
-    </dl>
-  )
-}
-
-/** Arguments that change nothing on their own (the version a change applies to, the workspace). */
-const QUIET_ARGUMENTS = new Set(['expected_version', 'workspace_id'])
-
 function ApprovalCard({ view, preview, targets, allowable, onDecide }: {
   view: StepView
   preview: ApprovalPreview | null
@@ -863,14 +878,8 @@ function ApprovalCard({ view, preview, targets, allowable, onDecide }: {
   allowable: boolean
   onDecide: (approved: boolean, forChat?: boolean) => void
 }) {
-  // Without a preview, what the change acts on (named by the server) comes first. With one (the server's reading of the
-  // task, before → after), only the arguments it shows in full fold under Details: every other argument stays on the
-  // card, and a change preview without a line shows its targets too, so no change ever looks like nothing.
-  const covered = new Set(['task_id', ...(preview?.covered ?? [])])
-  const uncovered = [...view.fields, ...view.details].filter((field) => !field.key || !(covered.has(field.key) || QUIET_ARGUMENTS.has(field.key)))
-  const noLines = preview?.kind === 'change' && preview.changes.length === 0
-  const fields = preview ? (noLines ? [...targets, ...uncovered] : uncovered) : [...targets, ...view.fields]
-  const details = preview ? [...targets, ...view.fields, ...view.details] : view.details
+  // what the change acts on and every argument the preview does not show in full stay on the card (approvalLayout)
+  const { fields, details } = approvalLayout(view, preview, targets)
   const dangerous = view.risk === 'dangerous'
   return (
     <section data-assistant-approval aria-label={`Approve: ${view.title}`} className="flex flex-col rounded-lg bg-card shadow-[0_0_0_1px_var(--border)]">

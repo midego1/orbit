@@ -122,7 +122,9 @@ func TestMentionsAreReadAsTheMemberBeforeTheMessage(t *testing.T) {
 	for _, block := range user.Content {
 		blocks = append(blocks, block.Text)
 	}
-	if len(blocks) != 2 || blocks[1] != text {
+	// the two Orbit did not find (an identifier as id, a missing project) are counted, not named
+	if len(blocks) != 3 || blocks[2] != text || !strings.HasPrefix(blocks[1], "<mentions-dropped>2 items") ||
+		strings.Contains(blocks[1], "p9") {
 		t.Fatalf("blocks %q", blocks)
 	}
 	for _, line := range []string{`- task "LCH-1" "Ship" (task id t1)`, `- doc "Untitled" (doc id d1)`,
@@ -191,11 +193,16 @@ func TestTheServerDropsMentionsTheMemberCannotSee(t *testing.T) {
 		secret := must(owner, "create_project", `{"name":"Secret","key":"SEC"}`)["id"].(string)
 		hidden := createTask(owner, secret, "Hidden plan")
 		f.exec("UPDATE projects SET private = 1 WHERE id = $1", secret)
+		// another member's private doc: it exists, and only its author sees it
+		privateDoc := must(owner, "create_doc", `{"title":"Owner notes","private":true}`)["id"].(string)
+		if _, err := member.Call(context.Background(), "get_doc", json.RawMessage(`{"page_id":"`+privateDoc+`"}`)); err == nil {
+			t.Fatal("the member reads the owner's private doc")
+		}
 
 		chat := f.conversation(f.member)
 		f.provider.steps = []step{say("Seen.")}
 		text := "Look at @LCH-1 in @LCH with @Owner, and @SEC-1"
-		f.run(f.member, map[string]any{"threadId": chat, "runId": "run-" + id.New().String(),
+		events := f.run(f.member, map[string]any{"threadId": chat, "runId": "run-" + id.New().String(),
 			"messages": []any{map[string]any{"id": "m1", "role": "user", "content": text}},
 			"context": []any{map[string]any{"description": "mentions", "value": listText([]map[string]any{
 				{"kind": "task", "id": task["id"], "token": "LCH-1"},
@@ -203,7 +210,7 @@ func TestTheServerDropsMentionsTheMemberCannotSee(t *testing.T) {
 				{"kind": "person", "id": f.ownerID.String(), "token": "Owner"},
 				{"kind": "task", "id": hidden["id"], "token": "SEC-1"},
 				{"kind": "project", "id": secret, "token": "Nothing"},
-				{"kind": "doc", "id": id.New().String()},
+				{"kind": "doc", "id": privateDoc},
 			})}}})
 		request := f.provider.requests[len(f.provider.requests)-1]
 		user := request.Messages[len(request.Messages)-1]
@@ -219,15 +226,33 @@ func TestTheServerDropsMentionsTheMemberCannotSee(t *testing.T) {
 				t.Fatalf("no %q in %s", want, mentioned)
 			}
 		}
-		for _, hiddenText := range []string{"Hidden plan", "Secret", secret, hidden["id"].(string), "- doc"} {
-			if strings.Contains(mentioned, hiddenText) {
+		for _, hiddenText := range []string{"Hidden plan", "Secret", secret, hidden["id"].(string), "- doc", "Owner notes",
+			privateDoc} {
+			if strings.Contains(fmt.Sprint(request.Messages), hiddenText) {
 				t.Fatalf("%q reached the model: %s", hiddenText, mentioned)
 			}
+		}
+		// the model is told that three were left out, without what they were
+		if !strings.Contains(fmt.Sprint(user.Content), "<mentions-dropped>3 items the user named with @ were not accessible") {
+			t.Fatalf("no dropped line in %+v", user.Content)
+		}
+		// and so is the member, under their message, now and after a reload
+		var told any
+		for _, event := range events {
+			if event["type"] == "CUSTOM" && event["name"] == "orbit.mentions_dropped" {
+				told = event["value"].(map[string]any)["count"]
+			}
+		}
+		if told != float64(3) {
+			t.Fatalf("events %v", events)
 		}
 		// the stored message keeps the chips of the mentions Orbit found and the message names
 		view := f.ok(f.member, http.MethodGet, f.path("/conversation"), "")["conversation"].(map[string]any)
 		first := view["messages"].([]any)[0].(map[string]any)
 		chips := first["metadata"].(map[string]any)["mentions"]
+		if dropped := first["metadata"].(map[string]any)["mentionsDropped"]; dropped != float64(3) {
+			t.Fatalf("stored dropped %v", dropped)
+		}
 		if !reflect.DeepEqual(chips, []any{map[string]any{"kind": "task", "token": "LCH-1"},
 			map[string]any{"kind": "project", "token": "LCH"}, map[string]any{"kind": "person", "token": "Owner"}}) {
 			t.Fatalf("chips %v", chips)

@@ -2,6 +2,8 @@
 // the approval card. The server decides what needs approval (server/internal/assistant/registry.go) and sends the risk
 // with its interrupt; the risk worked out here is only the fallback for showing a step.
 
+import type { ApprovalPreview } from './cards'
+
 export type StepRisk = 'read' | 'write' | 'dangerous'
 
 /** One argument of a call (key is the argument's name), or a target the server named (no key). */
@@ -55,6 +57,7 @@ const STEP_TITLES: Record<string, string> = {
   open_page: 'Opened a page',
   navigate: 'Opened a page',
   load_tools: 'Loaded more tools',
+  propose_changes: 'Changes',
   create_task: 'Create task',
   update_task: 'Update task',
   restore_task: 'Restore task',
@@ -127,7 +130,7 @@ const ALWAYS_ASKED = new Set([
 
 export function fallbackRisk(tool: string): StepRisk {
   if (ALWAYS_ASKED.has(tool) || /^(delete|trash|purge|empty)_/.test(tool)) return 'dangerous'
-  if (/^(create|update|restore|move|duplicate|set|add|remove|reorder|mark)_/.test(tool)) return 'write'
+  if (/^(create|update|restore|move|duplicate|set|add|remove|reorder|mark|propose)_/.test(tool)) return 'write'
   return 'read'
 }
 
@@ -288,4 +291,22 @@ export function pageTargets(messages: readonly { role: string; content: readonly
     }
   }
   return targets
+}
+
+/** Arguments that change nothing on their own (the version a change applies to, the workspace). */
+const QUIET_ARGUMENTS = new Set(['expected_version', 'workspace_id'])
+
+/**
+ * How an approval card shows a change. Without a preview, what the change acts on (named by the server) comes first.
+ * With one (the server's reading of the task, before → after), only the arguments it shows in full fold under
+ * Details: every other argument stays on the card, and a change preview without a line shows its targets too, so no
+ * change ever looks like nothing.
+ */
+export function approvalLayout(view: StepView, preview: ApprovalPreview | null, targets: StepField[]): { fields: StepField[]; details: StepField[] } {
+  const covered = new Set(['task_id', ...(preview?.covered ?? [])])
+  const uncovered = [...view.fields, ...view.details].filter((field) => !field.key || !(covered.has(field.key) || QUIET_ARGUMENTS.has(field.key)))
+  const noLines = preview?.kind === 'change' && preview.changes.length === 0
+  const fields = preview ? (noLines ? [...targets, ...uncovered] : uncovered) : [...targets, ...view.fields]
+  const details = preview ? [...targets, ...view.fields, ...view.details] : view.details
+  return { fields, details }
 }

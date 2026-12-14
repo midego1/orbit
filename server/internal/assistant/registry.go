@@ -432,6 +432,21 @@ func (r *Registry) specs(loaded map[string]bool) []ToolSpec {
 		}
 	}
 	specs = append(specs, ToolSpec{
+		Name: proposeChangesTool,
+		Description: fmt.Sprintf("Propose several changes at once when one request needs more than one change (for "+
+			"example, create five tasks, or move three tasks to another status). The user sees one approval with a card "+
+			"per change, can untick any of them, and approves the rest together; Orbit then runs the approved ones in "+
+			"this order with the same checks as single calls, stops at the first failure, and tells you what happened "+
+			"to each. Each change is {tool, input}: a change tool you could call directly now (loaded ones included) "+
+			"and its exact arguments, at most %d changes. Use a single tool call for a single change. Reads do not go "+
+			"in a batch.", maxBatch),
+		InputSchema: json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{"changes":{"type":"array","minItems":1,`+
+			`"maxItems":%d,"items":{"type":"object","properties":{"tool":{"type":"string","description":"The change `+
+			`tool, e.g. create_task or update_task."},"input":{"type":"object","description":"Its arguments, exactly `+
+			`as for a direct call."}},"required":["tool","input"],"additionalProperties":false}}},"required":`+
+			`["changes"],"additionalProperties":false}`, maxBatch)),
+	})
+	specs = append(specs, ToolSpec{
 		Name: openPageTool,
 		Description: fmt.Sprintf("Open a page of Orbit for the user, when they ask to see or go somewhere. path is an app "+
 			"path: / (home) or one that starts with one of %s, e.g. /tasks/<task id> or /docs/<doc id>. /docs opens the "+
