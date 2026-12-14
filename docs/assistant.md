@@ -62,8 +62,11 @@ endpoint described below.
 - Undo: the summary card has `Undo` per change and `Undo all` for task changes Ask AI made (`undo.go`): a created task
   goes to the trash (restorable there for 30 days), an update gets its previous values back. Undo works only while the
   task is as Ask AI left it (nobody changed it since; else "was changed after Ask AI's change"), within 24 hours, in
-  the same chat, and once. Two changes to one task are undone newest first (`Undo all` does that in one go). The model
-  cannot undo anything; the next message tells it what the user undid (an `<orbit-note>` from Orbit).
+  the same chat, and once. Two changes to one task are undone newest first (`Undo all` does that in one go). A change
+  Undo could not put back exactly, such as a new description (its colours, alignment, toggles and block ids are not
+  in the Markdown that `get_task` and `update_task` carry), has no Undo: its line says "Can't undo", with the reason
+  on hover. The model cannot undo anything; the next message tells it what the user undid (an `<orbit-note>` from
+  Orbit).
 - A task key in an answer (`GEN-1`) is a link with the task's title and status on hover, but only when a card of this
   conversation named that task; other keys, and keys in code, stay text.
 - `Follow along` (on by default, saved per browser): a page step moves the page there, unless you are typing in a
@@ -190,10 +193,10 @@ mentions the member could not open (the stored user message keeps it as `metadat
 result of `get_task`, `list_tasks`, `create_task`, `update_task`, `list_projects`, `list_docs`, `search_docs` and
 `get_doc` may carry a `card` (kind `task`, `tasks`, `projects` or `docs`); a message that made changes ends with a
 step named `orbit_summary` whose result is `{"card": {"kind": "summary", "changes": [{"verb", "key", "title",
-"href", "outcome", "note", "undo"}]}}`: `outcome` is `applied`, `failed` or `skipped` (a batch also lists what did not
-run, with `note` saying why), and `undo` is `{"id", "state"}` for a task change that can be undone (`available`,
-`undoing`, `undone`, `conflict` or `expired`, as the conversation stands when it is read). That step is not a tool of
-the model.
+"href", "outcome", "note", "undo", "noUndo"}]}}`: `outcome` is `applied`, `failed` or `skipped` (a batch also lists what
+did not run, with `note` saying why), `undo` is `{"id", "state"}` for a task change that can be undone (`available`,
+`undoing`, `undone`, `conflict` or `expired`, as the conversation stands when it is read), and `noUndo` is why an
+applied task update has none. That step is not a tool of the model.
 
 ## Approvals
 
@@ -301,8 +304,10 @@ the model.
   member's open chat (an earlier chat of the history is read-only and shows no Undo; continuing it brings Undo back
   while the 24 hours last). An undo of a created task is refused when someone gave it sub-issues since (also when one
   is added during the undo: the task is put back from the trash, or the member is told to check the trash when that
-  fails). An update that moved the task under another parent, changed its recurrence or marked it a duplicate, and a
-  status change of a recurring task, cannot be undone. An undo does not reverse side effects of automations.
+  fails), and when it has comments (anyone's: a comment does not change the task's version, and it would go to the
+  trash with the task). An update that changed the description, moved the task under another parent, changed its
+  recurrence or marked it a duplicate, and a status change of a recurring task, cannot be undone. A task the member
+  can no longer open is left as it is. An undo does not reverse side effects of automations.
 - Token usage per request (counts only, no content) is kept for 31 days, for the usage in Settings → AI; the same job
   deletes older rows.
 
@@ -319,6 +324,7 @@ prompt over 100,000 tokens use its long-prompt rates. A request answered by a mo
 
 Changes made by Ask AI are audited as the member with request id `assistant` and `via: "assistant"`, plus an
 `assistant.change` row (applied, declined or failed) per change, also per change of a batch. Each undo tried on a
-task writes `assistant.undo` (success when undone, failure otherwise, with the outcome); its own writes are audited
+task writes `assistant.undo` (success when undone, failure otherwise, with the outcome, the task id and the change
+undone, `create_task` or `update_task`); its own writes are audited
 like Ask AI's changes. Settings changes write
 `workspace.ai_settings_updated` (never the key).

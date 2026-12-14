@@ -705,7 +705,7 @@ func (s *Service) undoChanges(c *httpx.Ctx) error {
 const undoLease = 60_000
 
 // auditUndo writes an assistant.undo audit row for each undo that was tried on a task (not for one refused from its
-// stored state).
+// stored state), with the task and the change undone.
 func (s *Service) auditUndo(ctx context.Context, conversation *Conversation, userID id.ID, results []UndoResult) {
 	err := func() error {
 		tx, err := s.db.WorkspaceTransaction(ctx, conversation.WorkspaceID.String())
@@ -724,7 +724,8 @@ func (s *Service) auditUndo(ctx context.Context, conversation *Conversation, use
 			if err := audit.Record(ctx, tx, conversation.WorkspaceID, audit.Entry{ActorID: &userID,
 				Action: "assistant.undo", Outcome: outcome, ResourceType: "assistant_conversation",
 				ResourceID: &conversation.ID, RequestID: requestID,
-				Metadata: map[string]any{"outcome": result.Outcome, "via": "assistant"}, Now: timestamp.Now()}); err != nil {
+				Metadata: map[string]any{"outcome": result.Outcome, "via": "assistant", "task_id": result.TaskID,
+					"tool": result.Tool}, Now: timestamp.Now()}); err != nil {
 				return err
 			}
 		}

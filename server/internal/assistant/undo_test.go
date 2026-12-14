@@ -489,3 +489,177 @@ func TestARetiredApprovalIsAuditedAsDeclinedOnce(t *testing.T) {
 		}
 	})
 }
+
+// summaryChanges are the summary cards' lines of the conversation, in order.
+func (f *routeFixture) summaryChanges(token string) []map[string]any {
+	f.t.Helper()
+	view := f.ok(token, http.MethodGet, f.path("/conversation"), "")["conversation"].(map[string]any)
+	out := []map[string]any{}
+	for _, raw := range view["messages"].([]any) {
+		message := raw.(map[string]any)
+		content, _ := message["content"].(string)
+		var parsed map[string]any
+		if message["role"] != "tool" || json.Unmarshal([]byte(content), &parsed) != nil {
+			continue
+		}
+		if card, _ := parsed["card"].(map[string]any); card["kind"] == "summary" {
+			for _, entry := range card["changes"].([]any) {
+				out = append(out, entry.(map[string]any))
+			}
+		}
+	}
+	return out
+}
+
+func TestADescriptionChangeGetsNoUndoAndTheSummarySaysWhy(t *testing.T) {
+	eachBackend(t, Options{}, func(t *testing.T, f *routeFixture) {
+		f.saveKey()
+		b := f.board()
+		thread := f.conversation(f.member)
+		taskID := b.must("create_task", b.createArgs("Spec"))["id"].(string)
+		// a description with what Markdown cannot hold: a colour, an alignment, a toggle and block ids
+		blocks := `[{"id":"blk-red","type":"paragraph","props":{"textColor":"red","backgroundColor":"default",` +
+			`"textAlignment":"center"},"content":[{"type":"text","text":"Red and centred","styles":{}}],"children":[]},` +
+			`{"id":"blk-toggle","type":"toggleListItem","props":{"textColor":"default","backgroundColor":"default",` +
+			`"textAlignment":"left"},"content":[{"type":"text","text":"Folded","styles":{}}],"children":[]}]`
+		if _, err := f.database.Pool().ExecContext(context.Background(),
+			"UPDATE tasks SET description_json = $1, description = $2 WHERE id = $3", blocks, "Red and centred\n\n- Folded",
+			taskID); err != nil {
+			t.Fatal(err)
+		}
+		f.change(thread, "update_task", fmt.Sprintf(`{"task_id":%q,"expected_version":%d,"description":"Plain now"}`,
+			taskID, version(b.task(taskID))))
+		changes := f.summaryChanges(f.member)
+		if len(changes) != 1 || changes[0]["undo"] != nil || !strings.Contains(fmt.Sprint(changes[0]["noUndo"]),
+			"cannot undo a description change") {
+			t.Fatalf("a description change: %v", changes)
+		}
+		// with the description put back by hand (as the member would), a later title change still has its undo, and
+		// that undo leaves the description's blocks exactly as they are
+		if _, err := f.database.Pool().ExecContext(context.Background(),
+			"UPDATE tasks SET description_json = $1 WHERE id = $2", blocks, taskID); err != nil {
+			t.Fatal(err)
+		}
+		f.change(thread, "update_task", fmt.Sprintf(`{"task_id":%q,"expected_version":%d,"title":"Spec v2"}`,
+			taskID, version(b.task(taskID))))
+		changes = f.summaryChanges(f.member)
+		undo, _ := changes[1]["undo"].(map[string]any)
+		if undo == nil || changes[1]["noUndo"] != nil {
+			t.Fatalf("a title change: %v", changes[1])
+		}
+		if got := f.undone(thread, undo["id"].(string)); got != "undone" {
+			t.Fatalf("undo: %s", got)
+		}
+		var title, stored string
+		if err := f.database.Pool().QueryRowContext(context.Background(),
+			"SELECT title, description_json FROM tasks WHERE id = $1", taskID).Scan(&title, &stored); err != nil {
+			t.Fatal(err)
+		}
+		var want, got any
+		_ = json.Unmarshal([]byte(blocks), &want)
+		if err := json.Unmarshal([]byte(stored), &got); err != nil || title != "Spec" || fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("after the undo: %q %s", title, stored)
+		}
+	})
+}
+
+func TestUndoOfACreatedTaskKeepsItWhenItHasComments(t *testing.T) {
+	eachBackend(t, Options{}, func(t *testing.T, f *routeFixture) {
+		f.saveKey()
+		b := f.board()
+		thread := f.conversation(f.member)
+		f.change(thread, "create_task", b.createArgs("Discussed"))
+		taskID := b.must("list_tasks", `{"project_id":"`+b.projectID+`"}`)["items"].([]any)[0].(map[string]any)["id"].(string)
+		// someone else comments: the task's version stays, but the comment would go to the trash with it
+		owner := &board{f: f, tools: f.toolsOf(f.ownerID)}
+		owner.must("create_comment", fmt.Sprintf(`{"task_id":%q,"body":"Keep this, please"}`, taskID))
+		undoID := f.undoStates(f.member, f.path("/conversation"))[0][0]
+		status, body := f.undo(f.member, thread, undoID)
+		if got := outcomesOf(t, status, body); got != "conflict" {
+			t.Fatalf("undo: %s", got)
+		}
+		if message := body["results"].([]any)[0].(map[string]any)["message"].(string); !strings.Contains(message, "has comments now") {
+			t.Fatalf("message %q", message)
+		}
+		if n := f.count("SELECT COUNT(*) FROM tasks WHERE id = $1 AND deleted_at IS NULL", taskID); n != 1 {
+			t.Fatal("the task and its comment stay")
+		}
+		// the audit row names the task and the change it tried to undo
+		if n := f.count("SELECT COUNT(*) FROM audit_events WHERE action = 'assistant.undo' AND outcome = 'failure' "+
+			"AND metadata_json LIKE $1 AND metadata_json LIKE '%\"tool\":\"create_task\"%'", "%\"task_id\":\""+taskID+"\"%"); n != 1 {
+			t.Fatalf("assistant.undo rows with the task %d", n)
+		}
+	})
+}
+
+// hideProject makes a project private and takes the member off it: they can no longer open its tasks.
+func (f *routeFixture) hideProject(projectID string) {
+	f.t.Helper()
+	for _, statement := range []string{"UPDATE projects SET private = 1 WHERE id = $1",
+		"DELETE FROM project_members WHERE project_id = $1 AND user_id = $2"} {
+		args := []any{projectID}
+		if strings.Contains(statement, "$2") {
+			args = append(args, f.memberID.String())
+		}
+		if _, err := f.database.Pool().ExecContext(context.Background(), statement, args...); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+func TestUndoAfterTheMemberLostAccessToTheTaskChangesNothing(t *testing.T) {
+	eachBackend(t, Options{}, func(t *testing.T, f *routeFixture) {
+		f.saveKey()
+		b := f.board()
+		thread := f.conversation(f.member)
+		f.change(thread, "create_task", b.createArgs("Secret soon"))
+		taskID := b.must("list_tasks", `{"project_id":"`+b.projectID+`"}`)["items"].([]any)[0].(map[string]any)["id"].(string)
+		undoID := f.undoStates(f.member, f.path("/conversation"))[0][0]
+		f.hideProject(b.projectID)
+		status, body := f.undo(f.member, thread, undoID)
+		if got := outcomesOf(t, status, body); got != "conflict" {
+			t.Fatalf("undo: %s", got)
+		}
+		if message := body["results"].([]any)[0].(map[string]any)["message"].(string); !strings.Contains(message, "can no longer open it") {
+			t.Fatalf("message %q", message)
+		}
+		if n := f.count("SELECT COUNT(*) FROM tasks WHERE id = $1 AND deleted_at IS NULL", taskID); n != 1 {
+			t.Fatal("the task stays where it is")
+		}
+	})
+}
+
+func TestABatchStopsAtATaskTheMemberCannotEdit(t *testing.T) {
+	eachBackend(t, Options{}, func(t *testing.T, f *routeFixture) {
+		f.saveKey()
+		b := f.board()
+		// the owner's task in a project the member cannot see
+		owner := &board{f: f, tools: f.toolsOf(f.ownerID)}
+		owner.projectID = owner.must("create_project", `{"name":"Board","key":"BRD"}`)["id"].(string)
+		owner.statusID = owner.must("list_task_statuses", `{"project_id":"`+owner.projectID+`"}`)["items"].([]any)[0].(map[string]any)["id"].(string)
+		hidden := owner.must("create_task", owner.createArgs("Salaries"))
+		f.hideProject(owner.projectID)
+		thread := f.conversation(f.member)
+		f.provider.steps = []step{use(call("toolu_h", proposeChangesTool, proposal(
+			change("create_task", b.createArgs("One")),
+			change("update_task", fmt.Sprintf(`{"task_id":%q,"expected_version":%d,"title":"Mine"}`, hidden["id"], version(hidden))),
+			change("create_task", b.createArgs("Three"))))), say("Reported.")}
+		interruptID := interruptOf(t, f.ask(f.member, thread, "set up the board"))
+		f.run(f.member, map[string]any{"threadId": thread, "runId": "run-" + id.New().String(), "messages": []any{},
+			"resume": []any{map[string]any{"interruptId": interruptID, "status": "resolved",
+				"payload": map[string]any{"approved": true, "items": []string{"c1", "c2", "c3"}}}}})
+		if n := f.count("SELECT COUNT(*) FROM tasks WHERE title = 'Salaries' AND id = $1", hidden["id"]); n != 1 {
+			t.Fatal("the hidden task is unchanged")
+		}
+		if n := f.count("SELECT COUNT(*) FROM tasks WHERE title IN ('One', 'Three')"); n != 1 {
+			t.Fatal("the batch stopped at the failure")
+		}
+		outcomes := []string{}
+		for _, entry := range f.summaryChanges(f.member) {
+			outcomes = append(outcomes, entry["outcome"].(string))
+		}
+		if strings.Join(outcomes, ",") != "applied,failed,skipped" {
+			t.Fatalf("outcomes %v", outcomes)
+		}
+	})
+}

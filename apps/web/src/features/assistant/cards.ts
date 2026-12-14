@@ -48,6 +48,8 @@ export type Change = {
   note: string
   /** The server's undo record of an applied task change; `null` when it cannot be undone. */
   undo: { id: string; state: UndoState } | null
+  /** Why an applied change has no undo (a description change: its formatting could not be put back), plain text. */
+  noUndo: string
 }
 export type SummaryCardData = { kind: 'summary'; changes: Change[] }
 
@@ -241,6 +243,7 @@ export function readCard(result: unknown, tool: string | undefined): CardData | 
                   outcome: outcomeOf(entry.outcome),
                   note: str(entry.note),
                   undo: undoOf(entry.undo),
+                  noUndo: str(entry.noUndo),
                 },
               ]
             : [],

@@ -241,3 +241,15 @@ test('an undo the server saw cut off shows as "Can’t undo" and does not lock t
   const other = view.getByRole('button', { name: 'Undo: Updated LCH-2' }) as HTMLButtonElement
   expect(other.disabled).toBe(false)
 })
+
+test('a change the server cannot undo says why, without a button', () => {
+  const reason = 'Ask AI cannot undo a description change: putting the old text back would lose its formatting. Edit the task to change it back.'
+  const card = summary([{ ...applied(2, null), noUndo: reason }, applied(4)]) as Extract<CardData, { kind: 'summary' }>
+  expect(card.changes[0].noUndo).toBe(reason)
+  expect(card.changes[1].noUndo).toBe('')
+  const view = showUndo(card, async () => [])
+  expect(view.queryByRole('button', { name: 'Undo: Updated LCH-2' })).toBeNull()
+  const note = view.container.querySelector('[data-assistant-no-undo]')
+  expect(note?.textContent).toBe('Can’t undo')
+  expect(view.getByRole('button', { name: 'Undo: Updated LCH-4' })).toBeTruthy()
+})

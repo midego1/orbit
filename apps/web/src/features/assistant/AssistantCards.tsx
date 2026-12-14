@@ -298,6 +298,13 @@ function SummaryRow({ change, view, canUndo, onUndo }: { change: Change; view: U
           ) : view.state === 'conflict' ? (
             <span className="shrink-0 px-1 text-[0.6875rem] text-muted-foreground">Can’t undo</span>
           ) : null
+        ) : applied && change.noUndo ? (
+          // the server says why this change has no undo (a description: its formatting could not be put back)
+          <Tip label={change.noUndo}>
+            <span data-assistant-no-undo tabIndex={0} className="shrink-0 rounded px-1 text-[0.6875rem] text-muted-foreground underline decoration-muted-foreground/50 underline-offset-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+              Can’t undo
+            </span>
+          </Tip>
         ) : null}
       </div>
       {change.note && !applied ? <p className="ml-6 text-[0.6875rem] break-words text-muted-foreground">{change.outcome === 'failed' ? `Failed: ${change.note}` : `Not run: ${change.note}`}</p> : null}

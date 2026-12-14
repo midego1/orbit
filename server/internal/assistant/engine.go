@@ -783,9 +783,13 @@ func (e *Engine) runChange(ctx context.Context, state *ConversationState, messag
 			record = recordUpdate(input, before, task, entry["key"], now)
 		}
 	}
-	if record != nil {
+	switch {
+	case record != nil:
 		entry["undo"] = map[string]any{"id": record.ID, "state": string(UndoAvailable)}
 		remember(state, *record)
+	case name == "update_task":
+		// the summary says why this one has no Undo
+		entry["noUndo"] = noUndoReason(input)
 	}
 	state.Turn.Changes = append(state.Turn.Changes, entry)
 	result := success(state.Nonce, name, value)

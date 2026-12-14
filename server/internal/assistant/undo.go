@@ -8,7 +8,9 @@ package assistant
 //   - POST …/conversations/{id}/undo (the member's own active conversation only) undoes records of that conversation
 //     with the member's own permissions: a created task goes to the trash (delete_task, restorable for 30 days), an
 //     update gets its previous values back (update_task). Only while the task still has the version Ask AI's change
-//     left (nobody changed it since), only within 24 hours, and only once.
+//     left (nobody changed it since), only within 24 hours, and only once. A created task that has sub-issues or
+//     comments by then is kept: they would go to the trash with it.
+//   - A change the server cannot put back exactly gets no undo, and its summary line says why (noUndo).
 
 import (
 	"context"
@@ -32,10 +34,21 @@ const (
 	maxNotes = 20
 )
 
-// restorableFields are the update_task fields an undo can set back. An update that touched anything else (the
-// parent, the recurrence, a duplicate mark) has side effects an undo could not reverse, so it gets no undo.
-var restorableFields = []string{"title", "description", "status_id", "priority", "assignee_ids", "label_ids", "due_at",
+// restorableFields are the update_task fields an undo can set back. An update that touched anything else gets no undo:
+// the parent, the recurrence or a duplicate mark have side effects an undo could not reverse, and the description is
+// stored as blocks (colours, alignment, toggles, block ids) while get_task and update_task carry only its Markdown
+// copy, so putting it back would lose what Markdown cannot hold.
+var restorableFields = []string{"title", "status_id", "priority", "assignee_ids", "label_ids", "due_at",
 	"due_start_at", "milestone_id", "cycle_id", "estimate"}
+
+// noUndoReason is what the summary says of an applied update_task that got no undo record.
+func noUndoReason(input json.RawMessage) string {
+	if _, ok := objectOf(input)["description"]; ok {
+		return "Ask AI cannot undo a description change: putting the old text back would lose its formatting. " +
+			"Edit the task to change it back."
+	}
+	return "Ask AI cannot undo this change. Edit the task to change it back."
+}
 
 // versionOf reads a task version from a decoded JSON value.
 func versionOf(value any) (int64, bool) {
@@ -200,7 +213,7 @@ func undoOne(ctx context.Context, tools ToolRunner, record UndoRecord, after *la
 	if err != nil {
 		if isGone(err) {
 			return nil, &undoFailure{message: record.name() + " is no longer there (it was deleted or moved to the " +
-				"trash), so there is nothing to undo."}
+				"trash) or you can no longer open it, so there is nothing to undo."}
 		}
 		return nil, &undoFailure{message: record.name() + " could not be read: " + clipError(err), retry: true}
 	}
@@ -234,6 +247,15 @@ func undoOne(ctx context.Context, tools ToolRunner, record UndoRecord, after *la
 		}
 		if items, _ := children["items"].([]any); len(items) > 0 {
 			return nil, &undoFailure{message: record.name() + " has sub-issues now, so it was not moved to the " +
+				"trash. Delete it yourself if you want it gone."}
+		}
+		// comments (anyone's: a comment does not change the task's version) would go to the trash with it
+		comments, err := callObject(ctx, tools, "list_comments", map[string]any{"task_id": record.TaskID, "limit": 1})
+		if err != nil {
+			return nil, &undoFailure{message: record.name() + " could not be checked: " + clipError(err), retry: true}
+		}
+		if items, _ := comments["items"].([]any); len(items) > 0 {
+			return nil, &undoFailure{message: record.name() + " has comments now, so it was not moved to the " +
 				"trash. Delete it yourself if you want it gone."}
 		}
 		if _, err := callObject(ctx, tools, "delete_task", map[string]any{"task_id": record.TaskID,
@@ -329,8 +351,11 @@ type UndoResult struct {
 	// Outcome is undone, conflict, expired, already_undone, not_found, uncertain or failed.
 	Outcome string `json:"outcome"`
 	Message string `json:"message"`
-	// Attempted: the undo was tried on the task (not refused from its stored state); it gets an audit row.
-	Attempted bool `json:"-"`
+	// Attempted: the undo was tried on the task (not refused from its stored state); it gets an audit row, which
+	// names the task and the change undone (Tool).
+	Attempted bool   `json:"-"`
+	TaskID    string `json:"-"`
+	Tool      string `json:"-"`
 }
 
 const unsavedUndo = "Not undone: the conversation could not be saved. Try again."
@@ -428,15 +453,16 @@ func undo(ctx context.Context, state *ConversationState, ids []string, tools Too
 				note = "created task " + record.name() + " (now in the trash)"
 			}
 			undone = append(undone, note)
-			results = append(results, UndoResult{ID: next.id, Outcome: "undone", Message: message, Attempted: true})
+			results = append(results, UndoResult{ID: next.id, Outcome: "undone", Message: message, Attempted: true,
+				TaskID: record.TaskID, Tool: record.Tool})
 		case failure.retry:
 			state.Undo[next.at].State = UndoAvailable
 			results = append(results, UndoResult{ID: next.id, Outcome: "failed", Message: failure.message,
-				Attempted: true})
+				Attempted: true, TaskID: record.TaskID, Tool: record.Tool})
 		default:
 			state.Undo[next.at].State = UndoConflict
 			results = append(results, UndoResult{ID: next.id, Outcome: "conflict", Message: failure.message,
-				Attempted: true})
+				Attempted: true, TaskID: record.TaskID, Tool: record.Tool})
 		}
 	}
 	if len(undone) > 0 {
