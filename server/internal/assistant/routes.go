@@ -9,6 +9,7 @@ package assistant
 //	POST   /api/v1/workspaces/{workspace_id}/assistant/conversations/{conversation_id}/continue  make it the active one
 //	POST   /api/v1/workspaces/{workspace_id}/assistant/run            one AG-UI run (SSE)
 //	POST   /api/v1/workspaces/{workspace_id}/assistant/conversations/{conversation_id}/stop
+//	POST   /api/v1/workspaces/{workspace_id}/assistant/conversations/{conversation_id}/undo  undo Ask AI's changes
 //	GET    /api/v1/workspaces/{workspace_id}/assistant/settings       (owners and admins, as the next three)
 //	PUT    /api/v1/workspaces/{workspace_id}/assistant/settings
 //	DELETE /api/v1/workspaces/{workspace_id}/assistant/settings/key
@@ -157,6 +158,7 @@ func Register(r *httpx.Router, s *Service) {
 	r.Handle("DELETE "+base+"/conversations/{conversation_id}", s.deleteConversation)
 	r.Handle("POST "+base+"/conversations/{conversation_id}/continue", s.continueConversation)
 	r.Handle("POST "+base+"/conversations/{conversation_id}/stop", s.stop)
+	r.Handle("POST "+base+"/conversations/{conversation_id}/undo", s.undoChanges)
 	r.Handle("PUT "+base+"/conversations/{conversation_id}/model", s.setChatModel)
 	r.Handle("POST "+base+"/run", s.run)
 	r.Handle("GET "+base+"/settings", s.getSettings)
@@ -242,6 +244,7 @@ func conversationView(c *Conversation, settings *AISettings, now timestamp.Milli
 		}
 		messages = append(messages, copied)
 	}
+	withUndoStates(messages, &c.State, now.Int64(), c.Active)
 	if pending := c.State.Pending; pending != nil && c.Active {
 		for i := len(messages) - 1; i >= 0; i-- {
 			if messages[i]["id"] == pending.MessageID {
@@ -273,6 +276,47 @@ func (s *Service) conversationResponse(c *httpx.Ctx, conversation *Conversation,
 		return unavailable(err)
 	}
 	return c.OK(map[string]any{"conversation": conversationView(conversation, settings, now)})
+}
+
+// withUndoStates gives the summary cards of a conversation each change's undo state as it is now (the cards were
+// stored as they were when the message ended). An earlier chat of the history is read-only: its cards lose Undo.
+func withUndoStates(messages []map[string]any, state *ConversationState, now int64, active bool) {
+	for _, message := range messages {
+		content, _ := message["content"].(string)
+		if message["role"] != "tool" || !strings.Contains(content, `"undo"`) {
+			continue
+		}
+		var view map[string]any
+		if json.Unmarshal([]byte(content), &view) != nil {
+			continue
+		}
+		card, _ := view["card"].(map[string]any)
+		changes, _ := card["changes"].([]any)
+		if card == nil || card["kind"] != "summary" {
+			continue
+		}
+		for _, raw := range changes {
+			change, _ := raw.(map[string]any)
+			undo, _ := change["undo"].(map[string]any)
+			undoID, _ := undo["id"].(string)
+			if undoID == "" {
+				continue
+			}
+			if !active {
+				delete(change, "undo")
+				continue
+			}
+			word := "expired"
+			for _, record := range state.Undo {
+				if record.ID == undoID {
+					word = undoStateWord(record, now)
+					break
+				}
+			}
+			change["undo"] = map[string]any{"id": undoID, "state": word}
+		}
+		message["content"] = jsonText(view)
+	}
 }
 
 // summaryView is a conversation as the history lists it.
@@ -570,6 +614,127 @@ func (s *Service) stop(c *httpx.Ctx) error {
 	return c.NoContent()
 }
 
+// undoChanges undoes changes Ask AI made in the member's own active conversation, with the member's own access
+// (undo.go). It is not a tool: only the user asks for it, from the panel. It is refused while a run holds the
+// conversation.
+func (s *Service) undoChanges(c *httpx.Ctx) error {
+	m, err := s.member(c)
+	if err != nil {
+		return err
+	}
+	conversationID, err := httpx.ParseID(c.Path("conversation_id"), noConversation())
+	if err != nil {
+		return err
+	}
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	if err := c.DecodeJSON(&body); err != nil {
+		return err
+	}
+	valid := len(body.IDs) > 0 && len(body.IDs) <= maxUndoIDs
+	for _, undoID := range body.IDs {
+		valid = valid && undoID != "" && len(undoID) <= 64
+	}
+	if !valid {
+		return httpx.NewError(http.StatusUnprocessableEntity, "invalid_ids", "Invalid ids",
+			fmt.Sprintf("Name between 1 and %d changes to undo.", maxUndoIDs))
+	}
+	ctx := c.Context()
+	keep := context.WithoutCancel(ctx)
+	now := timestamp.Now()
+	// only the owner's own conversation, and only the active one: an earlier chat of the history is read-only
+	conversation, err := s.store.Get(ctx, conversationID, m.workspaceID, m.userID, now)
+	switch {
+	case err != nil:
+		return unavailable(err)
+	case conversation == nil:
+		return noConversation()
+	case !conversation.Active:
+		return httpx.NewError(http.StatusConflict, "read_only", "Read only",
+			"This is an earlier chat: continue it to undo its changes.")
+	}
+	// one writer at a time: never while a run holds the conversation
+	lease := "undo-" + id.New().String()
+	leased, err := s.store.Lease(ctx, conversation, lease, now.Int64()+undoLease, now)
+	if err != nil {
+		return unavailable(err)
+	}
+	if !leased {
+		return httpx.NewError(http.StatusConflict, "busy", "Busy",
+			"Ask AI is still working on this conversation; undo when it has finished.")
+	}
+	// the state as the last run saved it, still the active conversation
+	fresh, err := s.store.GetActive(ctx, conversationID, m.workspaceID, m.userID, timestamp.Now())
+	if err != nil || fresh == nil {
+		if releaseErr := s.store.Release(keep, conversation, lease); releaseErr != nil {
+			slog.Warn("assistant undo lease could not be released", "error", releaseErr)
+		}
+		if err == nil {
+			return noConversation()
+		}
+		return unavailable(err)
+	}
+	tools := &sessionTools{tools: s.tools, principal: func(ctx context.Context) (*apitokens.Principal, error) {
+		return s.principal(ctx, m.workspaceID, fresh.ID, m.userID)
+	}}
+	state := fresh.State
+	save := func(state *ConversationState) bool {
+		at := timestamp.Now()
+		saved, err := s.store.Save(keep, fresh, state, lease, false, at.Int64()+undoLease, at)
+		if err != nil {
+			slog.Warn("assistant conversation could not be saved during an undo", "error", err)
+		}
+		return err == nil && saved
+	}
+	results := undo(keep, &state, body.IDs, tools, save, timestamp.Now().Int64())
+	if saved, err := s.store.Save(keep, fresh, &state, lease, true, 0, timestamp.Now()); err != nil || !saved {
+		if err != nil {
+			slog.Warn("assistant conversation could not be saved after an undo", "error", err)
+		}
+		// the conversation is not left held for the rest of the lease
+		if err := s.store.Release(keep, fresh, lease); err != nil {
+			slog.Warn("assistant undo lease could not be released", "error", err)
+		}
+	}
+	s.auditUndo(keep, fresh, m.userID, results)
+	return c.OK(map[string]any{"results": results})
+}
+
+// undoLease is how long an undo holds its conversation at most (each save renews it).
+const undoLease = 60_000
+
+// auditUndo writes an assistant.undo audit row for each undo that was tried on a task (not for one refused from its
+// stored state).
+func (s *Service) auditUndo(ctx context.Context, conversation *Conversation, userID id.ID, results []UndoResult) {
+	err := func() error {
+		tx, err := s.db.WorkspaceTransaction(ctx, conversation.WorkspaceID.String())
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		for _, result := range results {
+			if !result.Attempted {
+				continue
+			}
+			outcome := audit.Failure
+			if result.Outcome == "undone" {
+				outcome = audit.Success
+			}
+			if err := audit.Record(ctx, tx, conversation.WorkspaceID, audit.Entry{ActorID: &userID,
+				Action: "assistant.undo", Outcome: outcome, ResourceType: "assistant_conversation",
+				ResourceID: &conversation.ID, RequestID: requestID,
+				Metadata: map[string]any{"outcome": result.Outcome, "via": "assistant"}, Now: timestamp.Now()}); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	}()
+	if err != nil {
+		slog.Warn("assistant undo audit rows could not be written", "error", err)
+	}
+}
+
 // runInput is the AG-UI RunAgentInput. Fields the run does not read (state, tools, forwardedProps) are ignored.
 type runInput struct {
 	ThreadID string            `json:"threadId"`
@@ -581,6 +746,8 @@ type runInput struct {
 		Payload     struct {
 			Approved bool   `json:"approved"`
 			Reason   string `json:"reason"`
+			// Items are the ids of a batch's changes the user approves (absent for a single change).
+			Items json.RawMessage `json:"items"`
 		} `json:"payload"`
 	} `json:"resume"`
 	Context []struct {
@@ -635,14 +802,43 @@ func messageText(raw json.RawMessage) (string, string) {
 	return message.Role, ""
 }
 
+// parseItems reads the ids a batch answer approves: an array of at most maxUndoIDs ids, each 1 to 64 characters. The
+// engine checks them against the batch it stored.
+func parseItems(raw json.RawMessage) ([]string, bool) {
+	if string(raw) == "null" {
+		return nil, true
+	}
+	var items []string
+	if json.Unmarshal(raw, &items) != nil || len(items) > maxUndoIDs {
+		return nil, false
+	}
+	for _, item := range items {
+		if item == "" || len(item) > 64 {
+			return nil, false
+		}
+	}
+	if items == nil {
+		items = []string{}
+	}
+	return items, true
+}
+
 // parseInput is what the run is asked to do. The client's transcript is never trusted: only its last user message
 // (a new question) or its answer to the pending approval is read.
 func parseInput(in *runInput) (Input, string) {
 	if len(in.Resume) > 0 {
 		entry := in.Resume[0]
 		resolved := entry.Status == "resolved"
-		return Input{Resume: true, InterruptID: entry.InterruptID, Approved: resolved && entry.Payload.Approved,
-			AllowForConversation: resolved && entry.Payload.Reason == "allow_for_conversation"}, ""
+		input := Input{Resume: true, InterruptID: entry.InterruptID, Approved: resolved && entry.Payload.Approved,
+			AllowForConversation: resolved && entry.Payload.Reason == "allow_for_conversation"}
+		if resolved && entry.Payload.Items != nil {
+			items, ok := parseItems(entry.Payload.Items)
+			if !ok {
+				return Input{}, "The changes to make are not valid."
+			}
+			input.Items = items
+		}
+		return input, ""
 	}
 	if len(in.Messages) == 0 {
 		return Input{}, "Send a message."
@@ -807,7 +1003,14 @@ func (s *Service) run(c *httpx.Ctx) error {
 	// A chat left alone longer than the panel keeps it open (a tab left open) starts afresh, as a continued one does:
 	// what waited for approval expires and "Allow in this chat" ends.
 	if now.Int64()-current.UpdatedAt > idleWindow {
-		retire(&state)
+		dropped := pendingChanges(&state)
+		if retire(&state) {
+			// saved at once with the declined audit of what waited, so it is audited exactly once whatever the run does
+			if _, err := s.store.SaveAuditing(keep, current, &state, in.RunID, false, leaseEnd, dropped, now); err != nil {
+				release(&current.State)
+				return unavailable(err)
+			}
+		}
 	}
 	var workspaceName string
 	_ = s.db.Pool().QueryRowContext(ctx, "SELECT name FROM workspaces WHERE id = $1", m.workspaceID).Scan(&workspaceName)

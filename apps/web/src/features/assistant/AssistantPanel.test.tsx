@@ -519,3 +519,54 @@ test('an earlier chat from the history leaves the run state to the open chat', a
   expect(region.querySelector('[data-assistant-status]')).toBeNull()
   expect(assistantUi.get().run.state).toBe('idle')
 })
+
+test('a batch waits as one card: the answer names only the ticked changes, and the step then says what happened', async () => {
+  const item = (id: string, title: string) => ({ id, tool: 'create_task', risk: 'write', freeText: false, args: { project_id: 'p1', title }, targets: [], preview: null })
+  const requests = serve(
+    waiting('propose_changes', { changes: [] }, { risk: 'write', allowForConversation: false, batch: { items: [item('c1', 'One'), item('c2', 'Two')] } }),
+    () =>
+      sse(
+        started,
+        { type: 'TOOL_CALL_RESULT', messageId: 'tool-toolu_1', toolCallId: 'toolu_1', role: 'tool', content: JSON.stringify({ batch: { items: [], applied: 1, failed: 0, skipped: 1 } }) },
+        finished,
+      ),
+  )
+  const view = renderPanel()
+  const card = await view.findByRole('region', { name: 'Approve 2 changes' })
+  fireEvent.click(within(card).getByRole('checkbox', { name: /Include change 2/ }))
+  fireEvent.click(within(card).getByRole('button', { name: 'Approve 1 selected' }))
+  await waitFor(() => expect(runBodies(requests)).toHaveLength(1))
+  const resume = runBodies(requests)[0]!.resume as { interruptId: string; status: string; payload: unknown }[]
+  expect(resume[0]).toMatchObject({ interruptId: 'approve:toolu_1', status: 'resolved', payload: { approved: true, items: ['c1'] } })
+  expect(await view.findByText('1 applied · 1 not run')).toBeTruthy()
+})
+
+test('Undo on a summary card asks the server with the change ids, and an earlier chat has no Undo', async () => {
+  const summary = { card: { kind: 'summary', changes: [{ verb: 'Created', key: 'LCH-1', title: 'Ship it', href: null, outcome: 'applied', undo: { id: 'u1', state: 'available' } }] } }
+  const messages = [
+    { id: 'user-1', role: 'user', content: 'add Ship it' },
+    { id: 'msg-1', role: 'assistant', content: '', toolCalls: [{ id: 'summary-1', type: 'function', function: { name: 'orbit_summary', arguments: '{}' } }] },
+    { id: 'tool-summary-1', role: 'tool', toolCallId: 'summary-1', content: JSON.stringify(summary) },
+  ]
+  const requests = serve(ready(messages), undefined, (path, method) =>
+    path.endsWith('/undo') && method === 'POST' ? Response.json({ results: [{ id: 'u1', outcome: 'undone', message: 'LCH-1 was moved to the trash.' }] }) : undefined,
+  )
+  const view = renderPanel()
+  fireEvent.click(await view.findByRole('button', { name: 'Undo: Created LCH-1' }))
+  expect(await view.findByText('Undone')).toBeTruthy()
+  const undo = requests.find((request) => request.path.endsWith('/conversations/conv-1/undo'))
+  expect(JSON.parse(undo!.body)).toEqual({ ids: ['u1'] })
+})
+
+test('the member is told under their message when a mention was left out, live and after a reload', async () => {
+  serve(ready(), () => sse(started, { type: 'CUSTOM', name: 'orbit.mentions_dropped', value: { count: 2 } }, finished))
+  const view = renderPanel()
+  await sendMessage(view, 'What about the plan?')
+  expect(await view.findByText('Ask AI could not open 2 mentions with your access, so they were left out.')).toBeTruthy()
+
+  view.unmount()
+  serve(ready([{ id: 'user-1', role: 'user', content: 'Is @SEC-1 done?', metadata: { mentionsDropped: 1 } }, { id: 'user-2', role: 'user', content: 'and now?' }]))
+  const reloaded = renderPanel()
+  expect(await reloaded.findByText('Ask AI could not open 1 mention with your access, so it was left out.')).toBeTruthy()
+  expect(reloaded.container.querySelectorAll('[data-mentions-dropped]')).toHaveLength(1)
+})

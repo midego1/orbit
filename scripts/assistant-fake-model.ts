@@ -15,6 +15,9 @@
 // - "move GEN-2 to In Progress": get_task, list_task_statuses, then update_task (an approval with before → after);
 //   "… with estimate 5" adds an argument the preview has no line for, which the card keeps visible; "… and detach it"
 //   also sends parent_task_id and recurrence as null (fields it clears, which the card shows as cleared);
+// - "plan the launch" (or "batch"): list_projects, list_task_statuses and list_tasks, then one propose_changes batch
+//   of eight changes (six new tasks, one with a Markdown description, and two updates of existing tasks), then an
+//   answer with what Orbit reported per change;
 //   a message with "@" mentions: the names Orbit resolved for them; anything else: an echo.
 
 const port = Number(process.argv[2] ?? 18_960)
@@ -76,9 +79,50 @@ function lastResult(messages: Message[], tool: string): unknown {
   return result ? unwrap(result.content ?? '') : null
 }
 
+const LAUNCH_TASKS = ['Write the launch post', 'Record the demo video', 'Update the pricing page', 'Brief the support team', 'Prepare the press kit', 'Schedule the social posts']
+
+/** "Plan the launch": read the project, its statuses and tasks, then propose eight changes as one batch. */
+function plan(messages: Message[], name: string | undefined, content: string): Response | null {
+  type Item = { id: string; title?: string; version?: number; status_id?: string }
+  const projects = lastResult(messages, 'list_projects')
+  const project = firstId(projects)
+  const statuses = ((lastResult(messages, 'list_task_statuses') as { items?: Item[] } | null)?.items ?? []) as Item[]
+  if (name === 'list_projects') return project ? call('list_task_statuses', { project_id: project }) : say('You have no project yet.')
+  if (name === 'list_task_statuses') return call('list_tasks', { project_id: project, limit: 10 }, 'And what is already planned.')
+  if (name === 'list_tasks') {
+    const tasks = ((unwrap(content) as { items?: Item[] } | null)?.items ?? []).slice(0, 2)
+    const todo = statuses[0]?.id
+    const doing = statuses[1]?.id ?? todo
+    const creates = LAUNCH_TASKS.map((title, index) => ({
+      tool: 'create_task',
+      input: {
+        project_id: project,
+        status_id: todo,
+        title,
+        priority: index < 2 ? 'high' : 'medium',
+        ...(index === 0 ? { description: '## Checklist\n- [ ] Draft\n- [ ] Review with **marketing**\n<b>shown as text, not HTML</b>' } : {}),
+      },
+    }))
+    const updates = tasks.map((task, index) => ({
+      tool: 'update_task',
+      input: index === 0 ? { task_id: task.id, expected_version: task.version ?? 1, status_id: doing } : { task_id: task.id, expected_version: task.version ?? 1, priority: 'urgent', due_at: '2026-12-01' },
+    }))
+    return call('propose_changes', { changes: [...creates, ...updates] }, `Here is a plan: ${creates.length} new tasks and ${updates.length} updates. Untick anything you do not want.`)
+  }
+  if (name === 'propose_changes') {
+    if (/declined this whole batch/i.test(content)) return say('OK, I made none of those changes.')
+    if (/expired/i.test(content)) return say('That plan expired before you answered; nothing was changed.')
+    const applied = (content.match(/: applied\./g) ?? []).length
+    const failed = (content.match(/: FAILED\./g) ?? []).length
+    const skipped = (content.match(/: NOT run/g) ?? []).length
+    return say(`Done: ${applied} applied${failed ? `, ${failed} failed` : ''}${skipped ? `, ${skipped} not run` : ''}. You can undo any of them from the summary below.`)
+  }
+  return null
+}
+
 function answer(messages: Message[]): Response {
   const userTexts = messages.filter((m) => m.role === 'user').flatMap((m) => (typeof m.content === 'string' ? [m.content] : m.content.filter((b) => b.type === 'text').map((b) => b.text ?? '')))
-  const asked = userTexts.filter((text) => !text.startsWith('<page-context>') && !text.startsWith('<mentions>') && !text.startsWith('(Automatic check')).pop() ?? ''
+  const asked = userTexts.filter((text) => !text.startsWith('<page-context>') && !text.startsWith('<mentions>') && !text.startsWith('<mentions-dropped>') && !text.startsWith('<orbit-note>') && !text.startsWith('(Automatic check')).pop() ?? ''
   // the items the last message named with "@", as Orbit resolved them (one "- kind …" line each)
   const lastUser = [...messages].reverse().find((m) => m.role === 'user' && typeof m.content !== 'string' && m.content.some((b) => b.type === 'text'))
   const mentioned = (typeof lastUser?.content === 'string' ? [] : (lastUser?.content ?? []))
@@ -92,6 +136,10 @@ function answer(messages: Message[]): Response {
     const result = results[results.length - 1]
     const name = calledName(result.tool_use_id)
     const content = result.content ?? ''
+    if (/plan the launch|\bbatch\b/i.test(asked)) {
+      const planned = plan(messages, name, content)
+      if (planned) return planned
+    }
     if (/declined/i.test(content)) return say('OK, I did not create it.')
     const rename = asked.match(/rename (?:the )?project to (.+)$/i)
     if (rename && name === 'list_projects') {
@@ -155,6 +203,7 @@ function answer(messages: Message[]): Response {
     if (name === 'list_projects') return say('Those are your projects.')
     return say('Done looking.')
   }
+  if (/plan the launch|\bbatch\b/i.test(asked)) return call('list_projects', {}, 'Let me look at your projects first.')
   if (/rename (the )?project to/i.test(asked)) return call('list_projects', {})
   if (/create a task/i.test(asked)) return call('list_projects', {}, 'Let me look at your projects first.')
   if (/open (my )?docs/i.test(asked)) return call('open_page', { path: '/docs' })

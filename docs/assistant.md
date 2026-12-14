@@ -52,6 +52,18 @@ endpoint described below.
   (`expected_version`): if the task changed in the meantime, it fails instead of overwriting the newer values. A
   message that made changes ends with "N changes applied" and a link per change. Every text in a card is plain text;
   every link is an in-app path built from an id and checked again in the panel.
+- Several changes at once: when one request needs several changes, the model proposes them together
+  (`propose_changes`, up to 20, `batch.go`). The panel shows one approval group with a card per change (the same
+  previews, targets and before → after, read by the server when the batch is proposed), a checkbox per change (all
+  ticked at first), `Approve N selected` and `Decline all`. Orbit runs the approved ones in the batch's order, each
+  through the normal change path (the member's own permissions, audit, card), and stops at the first failure; the
+  summary then says "3 applied · 1 failed · 4 not run" and gives the reason per change. Nothing runs that the user
+  did not approve.
+- Undo: the summary card has `Undo` per change and `Undo all` for task changes Ask AI made (`undo.go`): a created task
+  goes to the trash (restorable there for 30 days), an update gets its previous values back. Undo works only while the
+  task is as Ask AI left it (nobody changed it since; else "was changed after Ask AI's change"), within 24 hours, in
+  the same chat, and once. Two changes to one task are undone newest first (`Undo all` does that in one go). The model
+  cannot undo anything; the next message tells it what the user undid (an `<orbit-note>` from Orbit).
 - A task key in an answer (`GEN-1`) is a link with the task's title and status on hover, but only when a card of this
   conversation named that task; other keys, and keys in code, stay text.
 - `Follow along` (on by default, saved per browser): a page step moves the page there, unless you are typing in a
@@ -72,7 +84,8 @@ endpoint described below.
   (a task's key, otherwise the name) into the message and shows as a chip above the field. The message sends only
   each mention's kind and id (context entry `mentions`, at most 10, only those still named in the text). The server
   reads each one again through the same tools as the model, as the member (`server/internal/assistant/mentions.go`):
-  an id they cannot see, or that does not exist, is dropped. The model gets Orbit's own names and ids
+  an id they cannot see, or that does not exist, is dropped: the model is told how many were left out (never which),
+  and the member sees a note under the message ("Ask AI could not open 1 mention with your access"). The model gets Orbit's own names and ids
   (`task "ENG-12" "Fix login" (task id …)`), marked as untrusted data; a name the client sent is never used. The
   reads run before the first model step, are not counted as steps, and stop with `Stop`; after 10 seconds the
   message goes without its mentions. The sent message shows its mentions as chips, as plain text.
@@ -158,6 +171,7 @@ route needs a signed-in member of the workspace; guests and strangers get 404. T
 | `POST /conversations/{conversation_id}/continue` | Makes it the open conversation again; the open one moves to the history. What waited in either for approval expires, and their `Allow in this chat` ends. 409 while a run works. |
 | `POST /run` | One AG-UI run, answered with server-sent events. |
 | `POST /conversations/{conversation_id}/stop` | Stops the conversation's run, on whichever server runs it. |
+| `POST /conversations/{conversation_id}/undo` | Undoes changes Ask AI made in the member's open chat: `{"ids": [...]}` (1 to 50 undo ids from the summary cards, 422 `invalid_ids`), answered with `{"results": [{"id", "outcome", "message"}]}`; `outcome` is `undone`, `conflict`, `expired`, `already_undone`, `not_found`, `uncertain` or `failed`. An earlier chat answers 409 `read_only`, a chat a run works on 409 `busy`. |
 | `PUT /conversations/{conversation_id}/model` | Picks the model of the member's open chat: `{"model": …}`, one of the allowed models (422 `model_not_allowed`), or `null` for the workspace's model. An earlier chat answers 404 `conversation_gone`. |
 
 A run takes an AG-UI `RunAgentInput`. `threadId` is the conversation id and `runId` is chosen by the client. The server
@@ -170,12 +184,16 @@ from asking the client to open pages), and `mentions`, a JSON array of `{"kind",
 The events are AG-UI 1.0: `RUN_STARTED`, the `TEXT_MESSAGE_*` events of the answer, `TOOL_CALL_START`/`ARGS`/`END`
 and `TOOL_CALL_RESULT` for each tool call, then `RUN_FINISHED` or `RUN_ERROR`. Right after `RUN_STARTED`, a `CUSTOM`
 event `orbit.model_fallback` (`{"model", "previous"}`) says that the chat's model is no longer allowed and the run uses
-the workspace's model. A tool call named `navigate` with
+the workspace's model, and a `CUSTOM` event `orbit.mentions_dropped` (`{"count"}`) says how many of the message's
+mentions the member could not open (the stored user message keeps it as `metadata.mentionsDropped`). A tool call named `navigate` with
 `{"url": …, "opened": …}` asks the client to open a page of this app (a same-origin path with the workspace). The
 result of `get_task`, `list_tasks`, `create_task`, `update_task`, `list_projects`, `list_docs`, `search_docs` and
 `get_doc` may carry a `card` (kind `task`, `tasks`, `projects` or `docs`); a message that made changes ends with a
 step named `orbit_summary` whose result is `{"card": {"kind": "summary", "changes": [{"verb", "key", "title",
-"href"}]}}`. That step is not a tool of the model.
+"href", "outcome", "note", "undo"}]}}`: `outcome` is `applied`, `failed` or `skipped` (a batch also lists what did not
+run, with `note` saying why), and `undo` is `{"id", "state"}` for a task change that can be undone (`available`,
+`undoing`, `undone`, `conflict` or `expired`, as the conversation stands when it is read). That step is not a tool of
+the model.
 
 ## Approvals
 
@@ -208,8 +226,18 @@ step named `orbit_summary` whose result is `{"card": {"kind": "summary", "change
 - An argument of a change tool that is sent as `null` or empty text clears that field (a parent detached, a repeat
   stopped), so the card shows it as "None (cleared)" ("None" for a new item) and never leaves it out. A read tool's
   empty arguments are left out.
+- A batch (`propose_changes`) is one approval whose `metadata.batch.items` holds each change as the server stored it:
+  `{"id", "tool", "risk", "args", "targets", "freeText", "preview"}`. The client answers with the ids it keeps,
+  `"payload": {"approved": true, "items": ["c1", "c3"]}`; an id that is not in the waiting batch, a repeat or an empty
+  list refuses the whole answer (`invalid_selection`), and nothing runs. The model must pick tools it may call now: a
+  batch with a read, a hidden tool or a tool it has not loaded is refused before anyone sees it, and each change counts
+  toward the message's tool calls. `Allow in this chat` is never offered for a batch, and a tool allowed for the chat
+  still waits inside one.
+- An approval that a chat drops unanswered (New chat, Continue of another chat, or a chat left alone past the idle
+  window) is audited once as declined, per change, with `reason: "chat_retired"`.
 - After a change that ran without an approval, no `navigate` follows for the rest of that message.
-- Delete, trash, purge and mail tools are not available, and nothing sends anything outside the workspace.
+- Delete, trash, purge and mail tools are not available to the model, and nothing sends anything outside the workspace.
+  Only the member's own Undo moves a task Ask AI created to the trash, through the server, with the member's access.
 - The image tools (`read_task_attachment`, `read_doc_file`) are not available: Ask AI passes only structured tool
   results to the model, so an image would arrive empty. `search` is available, without mail.
 - Tool results, and the member's and workspace's names, reach the model marked as untrusted data.
@@ -222,7 +250,7 @@ step named `orbit_summary` whose result is `{"card": {"kind": "summary", "change
 ### What a client must do
 
 - Show an approval's text arguments as plain text (code fences and HTML visible, nothing rendered), with its targets
-  first, and send only approve or decline.
+  first, and send only approve or decline (for a batch, the ids of the changes the member kept).
 - Render the model's answers without loading images from other sites (not even through Orbit's image proxy, whose
   request would still carry the address out) and without drawing Mermaid diagrams, and show the full address of every
   external link. Text the assistant read can try to make the browser send data elsewhere.
@@ -269,6 +297,12 @@ step named `orbit_summary` whose result is `{"card": {"kind": "summary", "change
 - A conversation is private to its member: nobody else can list, open, rename, continue or delete it, not even a
   workspace owner or admin, and no admin page or workspace export includes it (instance backups hold it, like every
   table). The API answers another member's or another workspace's conversation with 404.
+- Undo records are kept with the conversation (at most 200) and work for 24 hours after the change, only in the
+  member's open chat (an earlier chat of the history is read-only and shows no Undo; continuing it brings Undo back
+  while the 24 hours last). An undo of a created task is refused when someone gave it sub-issues since (also when one
+  is added during the undo: the task is put back from the trash, or the member is told to check the trash when that
+  fails). An update that moved the task under another parent, changed its recurrence or marked it a duplicate, and a
+  status change of a recurring task, cannot be undone. An undo does not reverse side effects of automations.
 - Token usage per request (counts only, no content) is kept for 31 days, for the usage in Settings → AI; the same job
   deletes older rows.
 
@@ -284,5 +318,7 @@ prompt over 100,000 tokens use its long-prompt rates. A request answered by a mo
 ## Audit
 
 Changes made by Ask AI are audited as the member with request id `assistant` and `via: "assistant"`, plus an
-`assistant.change` row (applied, declined or failed) per change. Settings changes write
+`assistant.change` row (applied, declined or failed) per change, also per change of a batch. Each undo tried on a
+task writes `assistant.undo` (success when undone, failure otherwise, with the outcome); its own writes are audited
+like Ask AI's changes. Settings changes write
 `workspace.ai_settings_updated` (never the key).

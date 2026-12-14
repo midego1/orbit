@@ -684,7 +684,8 @@ func changeEntry(tool string, input json.RawMessage, value any, card map[string]
 		if cardLink, ok := card["href"].(string); ok {
 			link = cardLink
 		}
-		return map[string]any{"verb": past, "key": card["key"], "title": cardText(card["title"]), "href": link}
+		return map[string]any{"verb": past, "key": card["key"], "title": cardText(card["title"]), "href": link,
+			"outcome": "applied"}
 	}
 	title := ""
 	for _, candidate := range []any{result["title"], result["name"], arguments["title"], arguments["name"]} {
@@ -693,7 +694,25 @@ func changeEntry(tool string, input json.RawMessage, value any, card map[string]
 		}
 	}
 	return map[string]any{"verb": strings.TrimSpace(past + " " + strings.ReplaceAll(object, "_", " ")), "key": nil,
-		"title": title, "href": link}
+		"title": title, "href": link, "outcome": "applied"}
+}
+
+// outcomeEntry is a line of the summary for a change of a batch that was not made: failed (with the error) or
+// skipped (with the reason). It is named from its approved arguments; it has no link, since nothing was made.
+func outcomeEntry(item BatchItem, outcome, note string) map[string]any {
+	arguments := objectOf(item.Input)
+	title := ""
+	for _, candidate := range []any{arguments["title"], item.Subject["title"], arguments["name"]} {
+		if title = cardText(candidate); title != "" {
+			break
+		}
+	}
+	var key any
+	if text, _ := item.Subject["key"].(string); isTaskKey(text) {
+		key = text
+	}
+	return map[string]any{"verb": capitalize(strings.ReplaceAll(item.Tool, "_", " ")), "key": key, "title": title,
+		"href": nil, "outcome": outcome, "note": cardText(note)}
 }
 
 func summaryCard(changes []map[string]any) map[string]any {

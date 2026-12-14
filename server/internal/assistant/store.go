@@ -19,6 +19,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/coollabsio/orbit/server/internal/audit"
 	"github.com/coollabsio/orbit/server/internal/platform/db"
 	"github.com/coollabsio/orbit/server/internal/platform/id"
 	"github.com/coollabsio/orbit/server/internal/platform/jsonx"
@@ -58,6 +59,10 @@ type ConversationState struct {
 	Applying string `json:"applying,omitempty"`
 	// Nonce tags the untrusted content of this conversation (prompt.go).
 	Nonce string `json:"nonce"`
+	// Undo is what the user can undo of the changes Ask AI made in this conversation (undo.go), oldest first.
+	Undo []UndoRecord `json:"undo,omitempty"`
+	// Notes are Orbit's own notes for the model, sent with the next user message (the changes the user undid).
+	Notes []string `json:"notes,omitempty"`
 }
 
 func (s *ConversationState) normalize() {
@@ -105,6 +110,55 @@ type Pending struct {
 	Queue []Block `json:"queue"`
 	// Results are the results already made for this model turn.
 	Results []Block `json:"results"`
+	// Batch is a batch of changes (propose_changes) waiting as one approval: each item with the exact arguments the
+	// server stored when it was proposed. Nil for a single change.
+	Batch []BatchItem `json:"batch,omitempty"`
+}
+
+// BatchItem is one change of a waiting batch. Its id is made by the server; the client only names ids it approves.
+type BatchItem struct {
+	ID    string          `json:"id"`
+	Tool  string          `json:"tool"`
+	Input json.RawMessage `json:"input"`
+	Risk  Risk            `json:"risk"`
+	// Subject is the task it is about, from the server's preview ({key, title}), for the summary of a change that was
+	// not made.
+	Subject map[string]any `json:"subject,omitempty"`
+}
+
+// UndoState is where an undo record stands.
+type UndoState string
+
+const (
+	UndoAvailable UndoState = "available"
+	// UndoUndoing is saved before the undo's effect: an undo cut off by a crash is never run twice.
+	UndoUndoing UndoState = "undoing"
+	UndoUndone  UndoState = "undone"
+	// UndoConflict: the task changed after Ask AI's change (or is gone), so it can no longer be undone.
+	UndoConflict UndoState = "conflict"
+)
+
+// UndoRecord is a change Ask AI made that the user may undo (undo.go), recorded by the server when the change ran.
+type UndoRecord struct {
+	ID string `json:"id"`
+	// Tool is create_task or update_task.
+	Tool   string `json:"tool"`
+	TaskID string `json:"task_id"`
+	// Key is the task's key (GEN-12) when known, for messages.
+	Key string `json:"key,omitempty"`
+	// BeforeVersion is the task's version before the change (none for a create).
+	BeforeVersion *int64 `json:"before_version,omitempty"`
+	// AfterVersion is the task's version right after the change: the undo runs only while the task still has it.
+	AfterVersion int64 `json:"after_version"`
+	// Restore is, for an update, the previous values of the fields it changed, as update_task arguments.
+	Restore   map[string]any `json:"restore,omitempty"`
+	CreatedAt int64          `json:"created_at"`
+	ExpiresAt int64          `json:"expires_at"`
+	State     UndoState      `json:"state"`
+	// UndoneVersion is the task's version right after this change was undone (an update's undo; none for a create,
+	// whose task went to the trash). An earlier change to the same task may be undone next, in this request or a
+	// later one, while the task still has it.
+	UndoneVersion *int64 `json:"undone_version,omitempty"`
 }
 
 // Conversation is one stored conversation.
@@ -463,6 +517,17 @@ func (s *Store) switchIn(ctx context.Context, workspaceID, userID id.ID, retirin
 	if found != (expected != nil) || (found && (nowActive.id != expected.ID || nowActive.updatedAt != expected.UpdatedAt)) {
 		return nil, 0, true, nil
 	}
+	// what the retired chats' approvals dropped unanswered counts as declined
+	for _, switched := range []struct {
+		c       *Conversation
+		retired sql.NullString
+	}{{retiring, retiringJSON}, {resumed, resumedJSON}} {
+		if switched.c != nil && switched.retired.Valid {
+			if err := auditDropped(ctx, tx, switched.c, pendingChanges(&switched.c.State), now); err != nil {
+				return nil, 0, false, err
+			}
+		}
+	}
 	if retiring != nil {
 		// archived: no run holds it any more, and none may (only the active one runs)
 		if retiring.MessageCount == 0 {
@@ -649,6 +714,13 @@ func (s *Store) Lease(ctx context.Context, c *Conversation, runID string, until 
 // conversation, so nothing was saved.
 func (s *Store) Save(ctx context.Context, c *Conversation, state *ConversationState, runID string, release bool,
 	renewUntil int64, now timestamp.Millis) (bool, error) {
+	return s.SaveAuditing(ctx, c, state, runID, release, renewUntil, nil, now)
+}
+
+// SaveAuditing is Save, with an assistant.change audit row (declined) for each change of dropped written in the same
+// transaction, only when the state is saved: a retired approval is audited exactly once.
+func (s *Store) SaveAuditing(ctx context.Context, c *Conversation, state *ConversationState, runID string,
+	release bool, renewUntil int64, dropped []string, now timestamp.Millis) (bool, error) {
 	encoded, err := encodeState(state)
 	if err != nil {
 		return false, err
@@ -675,7 +747,40 @@ func (s *Store) Save(ctx context.Context, c *Conversation, state *ConversationSt
 	if err != nil {
 		return false, err
 	}
+	if saved == 1 {
+		if err := auditDropped(ctx, tx, c, dropped, now); err != nil {
+			return false, err
+		}
+	}
 	return saved == 1, tx.Commit()
+}
+
+// Release ends a lease without saving anything (the state stays as the last save left it).
+func (s *Store) Release(ctx context.Context, c *Conversation, runID string) error {
+	tx, err := s.db.WorkspaceTransaction(ctx, c.WorkspaceID.String())
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "UPDATE assistant_conversations SET run_id = NULL, run_until = NULL "+
+		"WHERE id = $1 AND run_id = $2", c.ID, runID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// auditDropped writes an assistant.change audit row (declined) for each change a retired chat's approval dropped
+// unanswered.
+func auditDropped(ctx context.Context, tx *sql.Tx, c *Conversation, tools []string, now timestamp.Millis) error {
+	for _, tool := range tools {
+		if err := audit.Record(ctx, tx, c.WorkspaceID, audit.Entry{ActorID: &c.UserID, Action: "assistant.change",
+			Outcome: audit.Success, ResourceType: "assistant_conversation", ResourceID: &c.ID, RequestID: requestID,
+			Metadata: map[string]any{"tool": tool, "outcome": "declined", "reason": "chat_retired", "via": "assistant"},
+			Now:      now}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func titleArg(title *string) sql.NullString {
