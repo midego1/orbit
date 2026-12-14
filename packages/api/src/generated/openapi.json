@@ -110381,6 +110381,7 @@
           "models",
           "key",
           "app_key",
+          "gateway",
           "usage",
           "daily_token_cap",
           "max_daily_token_cap",
@@ -110431,6 +110432,10 @@
           },
           "app_key": {
             "type": "boolean"
+          },
+          "gateway": {
+            "type": "boolean",
+            "description": "Ask AI's requests go to an Anthropic-compatible gateway (ORBIT_AI_ANTHROPIC_BASE_URL): the key is then the gateway's key and the costs are estimates."
           },
           "usage": {
             "type": "object",

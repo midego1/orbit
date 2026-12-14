@@ -26,9 +26,10 @@ named here.
 | pull request into `magiceverse`, manual run | none: tests and an amd64 test build only |
 
 The base images of upstream's `Dockerfile` are pinned by digest in `.github/magiceverse/base-images.txt` without
-changing the `Dockerfile` (buildx named contexts); the build checks the pins in the provenance of the smoke build and,
-after the push, of the published amd64 and arm64 images, and fails when upstream
-moves to a base image that the list does not pin: add its index digest there.
+changing the `Dockerfile` (buildx named contexts); the build checks the pins in the provenance of the smoke build and
+of the published amd64 and arm64 images, and fails when upstream moves to a base image that the list does not pin: add
+its index digest there. The check of the published images runs after the push, so it reports a wrong pin but does not
+stop that publish; the check of the smoke build, before the login, is what stops one.
 
 `<version>` is upstream's version (`apps/web/package.json`), `<short sha>` the first 7 characters of the commit of
 `magiceverse`. The digest (`sha256:…`) is in the summary of each build run.
@@ -116,8 +117,8 @@ and fails on:
 - a test file that does not load: bun counts it as a failure, or a file, that its report does not name;
 - an error outside any test (bun's ` N error`, "Unhandled error between tests": a timer or promise that throws after
   its test ended), unless it is listed as `<file>::(unhandled error) <first line>` with the file bun was running when
-  it surfaced. An error that surfaces only after bun's summary is not caught when every failure is listed (bun then
-  only exits 1);
+  it surfaced. Not caught, when every failure of the run is listed: an error that surfaces only after bun's summary
+  (bun then only exits 1), or one that lands while a listed failing test runs (bun charges it to that test);
 - a failure that passes when it runs alone: it depends on the order of the run. Fix it, or, if it is upstream's test,
   list it. The run reruns each unlisted failure alone only to say which of the two it is.
 
@@ -160,20 +161,24 @@ The workflows assume these settings of `midego1/orbit`. They are not in the repo
 This build has Ask AI's server, its API (AG-UI run endpoint) and **Settings → AI** (web and mobile). The in-app chat
 panel of the older Rust branches is not in it yet (`docs/assistant.md`).
 
-Ask AI speaks the **Anthropic Messages API** only (`https://api.anthropic.com`). There is no OpenAI-compatible
-mode, and in production the base URL cannot be changed: Ask AI cannot be routed through a gateway such as LiteLLM in
-this build. The older Rust branch `feat/ask-ai-gateway` had `ORBIT_AI_ANTHROPIC_BASE_URL`,
-`ORBIT_AI_GATEWAY_HEADERS` and `ORBIT_AI_GATEWAY_USER_HEADER` for that; they are not ported yet. Do not set them:
-Orbit refuses to start in production with an `ORBIT_*` variable it does not know.
+Ask AI speaks the **Anthropic Messages API** only; there is no OpenAI-compatible mode. On this build it runs through
+our LiteLLM, as an Anthropic-compatible gateway: `ORBIT_AI_ANTHROPIC_BASE_URL` points at LiteLLM's Anthropic route,
+and the key in Settings → AI (or `ORBIT_AI_ANTHROPIC_KEY`) is a LiteLLM virtual key (`sk-…`). Details: `docs/assistant.md`
+("Through a gateway"). Orbit refuses to start in production with an `ORBIT_*` variable it does not know, or with a
+gateway setting that is not valid.
 
 Environment (all optional; see `docs/assistant.md` and `docs/operations.md`):
 
 | Variable | What |
 | - | - |
-| `ORBIT_APP_KEY` | Required by Orbit anyway; Ask AI seals each workspace's Anthropic key with it. |
+| `ORBIT_APP_KEY` | Required by Orbit anyway; Ask AI seals each workspace's key with it. |
 | `ORBIT_AI_ANTHROPIC_KEY` | A server-wide Anthropic key for workspaces without their own key (single-tenant servers only). |
 | `ORBIT_AI_ANTHROPIC_KEY_FILE` | The same key from a file; do not set both. |
 | `ORBIT_AI_MAX_DAILY_TOKENS` | The daily token cap of a workspace on the server-wide key (default 2000000). |
+| `ORBIT_AI_ANTHROPIC_BASE_URL` | The gateway (our LiteLLM): `https`, no user info, query or fragment; a trailing `/v1` is dropped. |
+| `ORBIT_AI_GATEWAY_HEADERS` | Fixed `x-` headers for LiteLLM, as `name=value,name=value` (at most 10). |
+| `ORBIT_AI_GATEWAY_USER_HEADER` | An `x-` header with the SHA-256 of the member's id, for usage per member in LiteLLM. |
 | `ORBIT_DEV_AI_ANTHROPIC_BASE_URL` | Development only (`ORBIT_ENV=development`, loopback `http`): a stand-in model. |
 
-Without a server-wide key, a workspace owner or admin saves an Anthropic key in **Settings → AI**.
+Without a server-wide key, a workspace owner or admin saves the workspace's key (behind the gateway: its LiteLLM
+virtual key) in **Settings → AI**.

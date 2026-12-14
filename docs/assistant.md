@@ -24,6 +24,31 @@ described below.
 - `ORBIT_DEV_AI_ANTHROPIC_BASE_URL` points Ask AI at a stand-in for the Anthropic API (`scripts/assistant-fake-model.ts`).
   It is honoured only with `ORBIT_ENV=development` and an `http` loopback address (`127.0.0.1`, `::1`, `localhost`).
 
+### Through a gateway
+
+Ask AI can send its model requests to an Anthropic-compatible gateway (LiteLLM, for one) instead of Anthropic. The
+gateway must speak the Anthropic Messages API (`POST /v1/messages`, `GET /v1/models`).
+
+- `ORBIT_AI_ANTHROPIC_BASE_URL`: the gateway's address. It must be `https`, without user info, query or fragment (a
+  loopback `http` address is allowed with `ORBIT_ENV=development` only). A trailing `/` or `/v1` is dropped; another
+  path stays (`https://ai.example.com/anthropic`). It wins over `ORBIT_DEV_AI_ANTHROPIC_BASE_URL`.
+- The key (a workspace's key in Settings → AI, or `ORBIT_AI_ANTHROPIC_KEY`) is then the gateway's key, for LiteLLM a
+  virtual key. Ask AI sends it as `x-api-key` and accepts any key that starts with `sk-` (without a gateway: `sk-ant-`).
+  The Settings → AI page says so.
+- `ORBIT_AI_GATEWAY_HEADERS` (optional): fixed headers for every request, as `name=value` pairs separated by commas,
+  at most 10. A name starts with `x-` and has only lower-case letters, digits and dashes (it is lower-cased; never
+  `x-api-key`); a value is 1 to 256 visible ASCII characters and spaces, without commas. The values are not logged.
+- `ORBIT_AI_GATEWAY_USER_HEADER` (optional): the name of an `x-` header that carries the SHA-256 (64 hex digits) of
+  the member's id, so the gateway can count usage per member without learning who they are. It is sent with the
+  model requests of a run and with the Test button's model list (the hash of the admin who tests).
+- Behind a gateway Ask AI does not ask for Anthropic's server-side refusal fallback (the `fallbacks` body field and its
+  `anthropic-beta` header): a gateway such as LiteLLM reads a `fallbacks` field as its own setting. A refused answer
+  then ends with Ask AI's refusal notice.
+- The usage and costs in Settings → AI are what the gateway reports in Anthropic's format, priced at Anthropic's list
+  prices: an estimate. The gateway's own bill is what counts.
+- The server refuses to start when a gateway variable is not valid, or when `ORBIT_AI_GATEWAY_*` is set without
+  `ORBIT_AI_ANTHROPIC_BASE_URL`, so no request ever skips the gateway.
+
 ## API
 
 The routes are under `/api/v1/workspaces/{workspace_id}/assistant` (the `assistant` tag of the OpenAPI document). Every

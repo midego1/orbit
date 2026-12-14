@@ -13,12 +13,13 @@ afterEach(() => {
 })
 
 const usage = { models: [], total: { requests: 3, input_tokens: 1000, output_tokens: 200, cache_read_tokens: 500, cache_write_tokens: 0 }, estimated_cost_usd: 0.0041, unpriced_requests: 0 }
-const settings = (last4: string | null) => ({
+const settings = (last4: string | null, gateway = false) => ({
   provider: 'anthropic',
   model: 'claude-sonnet-5-5',
   models: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'],
   key: { set: last4 !== null, last4, source: last4 ? 'workspace' : null },
   app_key: true,
+  gateway,
   usage: { today: usage, last_30_days: usage },
   daily_token_cap: 2_000_000,
   max_daily_token_cap: 1_000_000_000,
@@ -70,6 +71,17 @@ test('an admin saves a key; the page shows only its last four characters', async
   expect(table).toContain('500')
   expect(table).toContain('~< $0.01')
   expect(view.getByTestId('ai-cost-note').textContent).toContain('rough estimate')
+  expect(view.queryByTestId('ai-gateway-note')).toBeNull()
+  expect(view.getByTestId('ai-provider').textContent).toBe('Anthropic')
+})
+
+test('behind a gateway the page asks for the gateway key and says the costs are estimates', async () => {
+  globalThis.fetch = (async () => Response.json(settings('abcd', true))) as unknown as typeof fetch
+  const view = renderPage()
+  expect((await view.findByTestId('ai-gateway-note')).textContent).toContain('only estimates')
+  expect(view.getByTestId('ai-provider').textContent).toContain("through this server's gateway")
+  expect(view.getByLabelText(/API key/).getAttribute('placeholder')).toBe('sk-…')
+  expect(view.getByTestId('ai-usage').textContent).toContain('Cost (estimate)')
 })
 
 test('Test reports a refused key', async () => {

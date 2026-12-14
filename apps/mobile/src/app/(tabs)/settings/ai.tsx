@@ -3,7 +3,7 @@ import { View } from 'react-native'
 
 import { ConfirmDialog, type ConfirmRequest } from '../../../components/settings/Dialog'
 import { Note, Select, SettingsCard, SettingsShell, WORKSPACE_NAV } from '../../../components/settings/Shell'
-import { aiFailure, type AssistantSettings, type AssistantUsage, formatCost, formatCount, keyLine, modelOptions, parseDailyCap, settingsChange, testResult } from '../../../data/ai-api'
+import { aiFailure, type AssistantSettings, type AssistantUsage, formatCost, formatCount, keyLine, modelOptions, parseDailyCap, providerTexts, settingsChange, testResult } from '../../../data/ai-api'
 import { useAiSettings, useAiWrites } from '../../../hooks/ai'
 import { useOrbit } from '../../../orbit-context'
 import { Button, Input, LabelTip, Text } from '../../../ui'
@@ -83,18 +83,19 @@ function KeyForm({ settings }: { settings: AssistantSettings }) {
         }),
     })
   const plain = { autoCapitalize: 'none', autoCorrect: false, spellCheck: false } as const
+  const texts = providerTexts(settings)
 
   return (
     <SettingsCard
       title="Ask AI"
-      description="Ask AI uses Anthropic's Claude models with this workspace's own API key. Each request is billed to that key, and what Ask AI reads for a request (tasks, docs, chat, your name and email) is sent to Anthropic. The key is stored encrypted and is never shown again; only its last four characters are."
+      description={texts.description}
     >
       <View className="gap-4">
         <Text className="text-[14px] leading-[20px] text-foreground">{keyLine(settings)}</Text>
         {settings.app_key ? null : <Note error>This server has no ORBIT_APP_KEY, so it cannot store an API key. Ask the server's operator to set one.</Note>}
         <View className="gap-1">
           <Text className="font-noto-medium text-[14px] leading-[19.25px]">Provider</Text>
-          <Text className="text-[14px] leading-[20px] text-foreground">Anthropic</Text>
+          <Text className="text-[14px] leading-[20px] text-foreground">{texts.provider}</Text>
         </View>
         <View className="gap-2">
           <LabelTip label="Model" text="Sonnet suits most work. Opus is the most capable and costs about twice as much; Haiku is the fastest and cheapest." />
@@ -110,10 +111,10 @@ function KeyForm({ settings }: { settings: AssistantSettings }) {
         />
         <Input
           label={settings.key.source === 'workspace' ? 'Replace API key' : 'API key'}
-          help="Create a key in the Anthropic Console (console.anthropic.com → API keys). It starts with sk-ant-."
+          help={texts.keyHelp}
           secureTextEntry
           autoComplete="off"
-          placeholder="sk-ant-…"
+          placeholder={texts.keyPlaceholder}
           {...plain}
           value={apiKey}
           onChangeText={setApiKey}
@@ -131,14 +132,14 @@ function KeyForm({ settings }: { settings: AssistantSettings }) {
 }
 
 /** The web's usage table, one block per period: a phone has no room for its seven columns. */
-function UsagePeriod({ label, usage }: { label: string; usage: AssistantUsage }) {
+function UsagePeriod({ label, usage, costLabel }: { label: string; usage: AssistantUsage; costLabel: string }) {
   const rows: [string, string, string?][] = [
     ['Requests', formatCount(usage.total.requests)],
     ['Input', formatCount(usage.total.input_tokens), 'New input, billed at the full input price. Anthropic counts cache reads and cache writes separately, so they are not in this number.'],
     ['Cache reads', formatCount(usage.total.cache_read_tokens), "Input read from Anthropic's prompt cache: the earlier part of the conversation, billed at a small part of the input price."],
     ['Cache writes', formatCount(usage.total.cache_write_tokens), 'Input written to the prompt cache for the next steps, billed at 1.25 times the input price.'],
     ['Output', formatCount(usage.total.output_tokens), "Answers and tool calls, including the model's thinking, billed at the output price."],
-    ['Cost (rough)', `~${formatCost(usage.estimated_cost_usd)}${usage.unpriced_requests ? ` · ${usage.unpriced_requests} not priced` : ''}`],
+    [costLabel, `~${formatCost(usage.estimated_cost_usd)}${usage.unpriced_requests ? ` · ${usage.unpriced_requests} not priced` : ''}`],
   ]
   return (
     <View className="gap-1.5">
@@ -154,15 +155,17 @@ function UsagePeriod({ label, usage }: { label: string; usage: AssistantUsage })
 }
 
 function UsageCard({ settings }: { settings: AssistantSettings }) {
+  const texts = providerTexts(settings)
   return (
     <SettingsCard
       title="Usage"
       description="Model requests made by Ask AI in this workspace, with every member's requests counted, as Anthropic reported them. A request that is still running counts at an estimate until it ends."
     >
       <View className="gap-4">
-        <UsagePeriod label="Today (UTC)" usage={settings.usage.today} />
+        <UsagePeriod label="Today (UTC)" usage={settings.usage.today} costLabel={texts.costLabel} />
         <View className="border-t border-border" />
-        <UsagePeriod label="Last 30 days" usage={settings.usage.last_30_days} />
+        <UsagePeriod label="Last 30 days" usage={settings.usage.last_30_days} costLabel={texts.costLabel} />
+        {texts.gatewayNote ? <Note>{texts.gatewayNote}</Note> : null}
         <Text className="text-[12px] leading-[17px] text-muted-foreground">
           A rough estimate at Anthropic's list prices per million tokens as of November 2026: Claude Sonnet 5.5 $2 input, $10 output, $0.10 cache reads; Opus 5.5 $4, $20, $0.20; Haiku 5.5 $0.10, $0.50, $0.01 (prompts over 100,000 tokens $0.50, $2.50, $0.05). Cache writes cost 1.25 times input. Prices can change and discounts are not included: your Anthropic invoice is what counts.
         </Text>

@@ -59,22 +59,29 @@ type Options struct {
 	ServerKey config.Secret
 	// ServerKeyMax is ORBIT_AI_MAX_DAILY_TOKENS (DefaultDailyTokenCap without it).
 	ServerKeyMax int64
-	// BaseURL is the Anthropic API (DefaultBaseURL, or a development stand-in).
+	// BaseURL is the Anthropic API (DefaultBaseURL, or a development stand-in), or the gateway when Gateway is set.
 	BaseURL string
+	// Gateway: BaseURL is an Anthropic-compatible gateway (ORBIT_AI_ANTHROPIC_BASE_URL); nil for Anthropic itself.
+	Gateway *Gateway
 	Limits  Limits
 	// NewProvider makes the provider of a key; nil: the Anthropic API at BaseURL.
 	NewProvider func(apiKey string) Provider
 }
 
-// OptionsFromConfig takes the server's Ask AI settings (config.AIConfig, ORBIT_AI_*). The development base URL
-// (ORBIT_DEV_AI_ANTHROPIC_BASE_URL) counts only in development and when it is an http loopback address.
+// OptionsFromConfig takes the server's Ask AI settings (config.AIConfig, ORBIT_AI_*). A gateway
+// (ORBIT_AI_ANTHROPIC_BASE_URL, checked by the config) wins over the development base URL
+// (ORBIT_DEV_AI_ANTHROPIC_BASE_URL), which counts only in development and when it is an http loopback address.
 func OptionsFromConfig(appKey *[32]byte, ai config.AIConfig, development bool) Options {
 	options := Options{AppKey: appKey, ServerKey: ai.AnthropicKey, ServerKeyMax: DefaultDailyTokenCap,
 		BaseURL: DefaultBaseURL, Limits: DefaultLimits()}
 	if ai.MaxDailyTokens > 0 {
 		options.ServerKeyMax = int64(min(ai.MaxDailyTokens, uint64(MaxDailyTokenCap)))
 	}
-	if raw := os.Getenv(DevBaseURLEnv); raw != "" && development && isLoopbackURL(raw) {
+	switch raw := os.Getenv(DevBaseURLEnv); {
+	case ai.BaseURL != "":
+		options.BaseURL = ai.BaseURL
+		options.Gateway = &Gateway{Headers: ai.GatewayHeaders, UserHeader: ai.GatewayUserHeader}
+	case raw != "" && development && isLoopbackURL(raw):
 		options.BaseURL = raw
 	}
 	return options
@@ -127,11 +134,12 @@ func NewService(database *db.Database, auth *session.Authenticator, tools *mcp.T
 		runs: map[id.ID]*activeRun{}}
 }
 
-func (s *Service) provider(apiKey string) Provider {
+// provider is the provider of a key, for the requests of userID (a gateway may get a hash of it).
+func (s *Service) provider(apiKey string, userID id.ID) Provider {
 	if s.options.NewProvider != nil {
 		return s.options.NewProvider(apiKey)
 	}
-	return NewAnthropic(s.client, s.options.BaseURL, apiKey)
+	return NewAnthropic(s.client, s.options.BaseURL, apiKey).WithGateway(s.options.Gateway, userID)
 }
 
 // Register adds the routes.
@@ -599,7 +607,7 @@ func (s *Service) run(c *httpx.Ctx) error {
 		return s.principal(ctx, m.workspaceID, current.ID, m.userID)
 	}}
 	engine := &Engine{
-		Provider:    s.provider(key.key),
+		Provider:    s.provider(key.key, m.userID),
 		Tools:       tools,
 		Targets:     newTargetResolver(tools, s.db, m.workspaceID),
 		Hooks:       &dbHooks{service: s, conversation: current, userID: m.userID, runID: in.RunID},
@@ -814,10 +822,18 @@ type testBody struct {
 	APIKey *string `json:"api_key"`
 }
 
-const invalidKeyText = "That does not look like an Anthropic API key (it starts with sk-ant-)."
+const (
+	invalidKeyText        = "That does not look like an Anthropic API key (it starts with sk-ant-)."
+	invalidGatewayKeyText = "That does not look like a gateway key (it starts with sk-)."
+)
 
-func validKey(key string) bool {
-	if !strings.HasPrefix(key, "sk-ant-") || len(key) < 20 || len(key) > 400 {
+// validKey: an Anthropic key (sk-ant-…), or behind a gateway any sk-… key (a LiteLLM virtual key, for one).
+func validKey(key string, viaGateway bool) bool {
+	prefix := "sk-ant-"
+	if viaGateway {
+		prefix = "sk-"
+	}
+	if !strings.HasPrefix(key, prefix) || len(key) < 20 || len(key) > 400 {
 		return false
 	}
 	for _, c := range key {
@@ -826,6 +842,13 @@ func validKey(key string) bool {
 		}
 	}
 	return true
+}
+
+func (s *Service) invalidKeyText() string {
+	if s.options.Gateway != nil {
+		return invalidGatewayKeyText
+	}
+	return invalidKeyText
 }
 
 func settingsProblem(err error) error {
@@ -942,6 +965,7 @@ func (s *Service) settingsView(ctx context.Context, workspaceID id.ID) (map[stri
 		"models":              OfferedModels,
 		"key":                 map[string]any{"set": own || s.options.ServerKey != "", "last4": last4, "source": source},
 		"app_key":             s.options.AppKey != nil,
+		"gateway":             s.options.Gateway != nil,
 		"usage":               map[string]any{"today": usageView(today), "last_30_days": usageView(month)},
 		"daily_token_cap":     s.settings.EffectiveCap(settings),
 		"max_daily_token_cap": maxCap,
@@ -973,8 +997,8 @@ func (s *Service) saveSettings(c *httpx.Ctx) error {
 	var change KeyChange
 	if body.APIKey != nil {
 		if key := strings.TrimSpace(*body.APIKey); key != "" {
-			if !validKey(key) {
-				return httpx.NewError(http.StatusUnprocessableEntity, "invalid_key", "Invalid key", invalidKeyText)
+			if !validKey(key, s.options.Gateway != nil) {
+				return httpx.NewError(http.StatusUnprocessableEntity, "invalid_key", "Invalid key", s.invalidKeyText())
 			}
 			if s.options.AppKey == nil {
 				return settingsProblem(ErrNoAppKey)
@@ -1036,8 +1060,8 @@ func (s *Service) testKey(c *httpx.Ctx) error {
 	var key string
 	if body.APIKey != nil && strings.TrimSpace(*body.APIKey) != "" {
 		key = strings.TrimSpace(*body.APIKey)
-		if !validKey(key) {
-			return c.OK(map[string]any{"ok": false, "error": invalidKeyText})
+		if !validKey(key, s.options.Gateway != nil) {
+			return c.OK(map[string]any{"ok": false, "error": s.invalidKeyText()})
 		}
 	} else {
 		settings, err := s.settings.Get(c.Context(), m.workspaceID)
@@ -1057,7 +1081,7 @@ func (s *Service) testKey(c *httpx.Ctx) error {
 	if open, err := s.settings.TakeRequest(c.Context(), m.userID, timestamp.Now()); err != nil || !open {
 		return c.OK(map[string]any{"ok": false, "error": "Too many requests; wait a minute."})
 	}
-	lister, ok := s.provider(key).(interface {
+	lister, ok := s.provider(key, m.userID).(interface {
 		Models(ctx context.Context) ([]string, *ProviderError)
 	})
 	if !ok {

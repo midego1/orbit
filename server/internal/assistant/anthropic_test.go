@@ -11,6 +11,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/coollabsio/orbit/server/internal/platform/config"
+	"github.com/coollabsio/orbit/server/internal/platform/id"
 )
 
 // A fake Messages API: each request takes the next scripted answer.
@@ -29,6 +32,8 @@ type fakeAnthropic struct {
 	raw      []string
 	headers  []http.Header
 	modelHit int
+	// modelHeaders are the headers of the model list requests.
+	modelHeaders []http.Header
 }
 
 func (f *fakeAnthropic) serve(t *testing.T) *Anthropic {
@@ -37,6 +42,7 @@ func (f *fakeAnthropic) serve(t *testing.T) *Anthropic {
 		defer f.mu.Unlock()
 		if r.URL.Path == "/v1/models" {
 			f.modelHit++
+			f.modelHeaders = append(f.modelHeaders, r.Header.Clone())
 			if r.Header.Get("x-api-key") != fakeKey {
 				w.WriteHeader(http.StatusUnauthorized)
 				_, _ = io.WriteString(w, `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`)
@@ -314,5 +320,43 @@ func TestAnthropicModelsChecksTheKey(t *testing.T) {
 	}
 	if strings.Contains(fmt.Sprint(provider), "sk-ant") {
 		t.Fatal("the provider never prints its key")
+	}
+}
+
+func TestAnthropicThroughAGatewaySendsItsHeadersAndNoFallbacks(t *testing.T) {
+	fake := &fakeAnthropic{answers: []answer{{200, textStream("Hi")}}}
+	member := id.MustParse("0198c3f0-5a1b-7c2d-8e3f-405162738495")
+	provider := fake.serve(t).WithGateway(&Gateway{
+		Headers:    []config.GatewayHeader{{Name: "x-magic-feature", Value: "ai-agent-chat"}},
+		UserHeader: "x-magic-user",
+	}, member)
+	request := testRequest()
+	request.Model = "claude-sonnet-5-5" // a model that gets fallbacks from Anthropic itself
+	if _, failure := provider.Turn(context.Background(), request, func(Delta) {}); failure != nil {
+		t.Fatal(failure)
+	}
+	headers := fake.headers[0]
+	if headers.Get("x-magic-feature") != "ai-agent-chat" || headers.Get("x-api-key") != fakeKey ||
+		headers.Get("x-magic-user") != "2f851560f3340e9d007f8bde461f969aa4dd891b86f1c6d90730806f9f4943f5" {
+		t.Fatalf("headers %v", headers)
+	}
+	if _, set := fake.bodies[0]["fallbacks"]; set || headers.Get("anthropic-beta") != "" {
+		t.Fatalf("fallbacks asked through a gateway: %v %v", fake.bodies[0], headers)
+	}
+	if _, failure := provider.Models(context.Background()); failure != nil {
+		t.Fatal(failure)
+	}
+	if fake.modelHeaders[0].Get("x-magic-feature") != "ai-agent-chat" || fake.modelHeaders[0].Get("x-magic-user") == "" {
+		t.Fatalf("model list headers %v", fake.modelHeaders[0])
+	}
+	if printed := fmt.Sprint(provider); strings.Contains(printed, "ai-agent-chat") || strings.Contains(printed, fakeKey) {
+		t.Fatalf("printed %s", printed)
+	}
+	// without a member (none known), no user header; without a gateway, nothing changes
+	if bare := NewAnthropic(nil, "https://ai.example.com", fakeKey).WithGateway(&Gateway{UserHeader: "x-u"}, id.ID{}); len(bare.gatewayHeaders) != 0 || !bare.gateway {
+		t.Fatalf("%+v", bare.gatewayHeaders)
+	}
+	if direct := NewAnthropic(nil, DefaultBaseURL, fakeKey).WithGateway(nil, member); direct.gateway || direct.gatewayHeaders != nil {
+		t.Fatal("no gateway")
 	}
 }

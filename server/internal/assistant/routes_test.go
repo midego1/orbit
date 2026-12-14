@@ -16,6 +16,7 @@ import (
 	"github.com/coollabsio/orbit/server/internal/apitokens"
 	"github.com/coollabsio/orbit/server/internal/httpx"
 	"github.com/coollabsio/orbit/server/internal/mcp"
+	"github.com/coollabsio/orbit/server/internal/platform/config"
 	"github.com/coollabsio/orbit/server/internal/platform/db"
 	"github.com/coollabsio/orbit/server/internal/platform/id"
 	"github.com/coollabsio/orbit/server/internal/platform/timestamp"
@@ -698,4 +699,96 @@ func TestApprovalCardsNameWhatAChangeActsOn(t *testing.T) {
 			t.Fatalf("targets %q", got)
 		}
 	})
+}
+
+func TestThroughAGatewayKeysRequestsAndSettingsUseIt(t *testing.T) {
+	fake := &fakeAnthropic{}
+	anthropic := fake.serve(t)
+	gateway := &Gateway{Headers: []config.GatewayHeader{{Name: "x-magic-feature", Value: "ai-agent-chat"}},
+		UserHeader: "x-magic-user"}
+	eachBackend(t, Options{BaseURL: anthropic.baseURL, Gateway: gateway}, func(t *testing.T, f *routeFixture) {
+		// the real client, against the fake gateway
+		f.service.options.NewProvider = nil
+		f.service.client = anthropic.client
+		fake.mu.Lock()
+		fake.answers = []answer{{200, textStream("Hi")}}
+		fake.bodies, fake.headers, fake.modelHeaders = nil, nil, nil
+		fake.mu.Unlock()
+
+		if view := f.ok(f.owner, http.MethodGet, f.path("/settings"), ""); view["gateway"] != true {
+			t.Fatalf("view %v", view)
+		}
+		// a gateway's key (a LiteLLM virtual key) is not an Anthropic key, and is accepted here
+		saved := f.ok(f.owner, http.MethodPut, f.path("/settings"),
+			`{"model":"claude-sonnet-5-5","api_key":"sk-litellm-0123456789abcdef"}`)
+		if key := saved["key"].(map[string]any); key["last4"] != "cdef" || key["source"] != "workspace" {
+			t.Fatalf("saved %v", saved)
+		}
+		status, refused := f.call(f.owner, http.MethodPut, f.path("/settings"),
+			`{"model":"claude-sonnet-5-5","api_key":"pk-litellm-0123456789abcdef"}`)
+		if status != http.StatusUnprocessableEntity || !strings.Contains(fmt.Sprint(refused), "gateway key") {
+			t.Fatalf("refused %d %v", status, refused)
+		}
+
+		tested := f.ok(f.owner, http.MethodPost, f.path("/settings/test"), `{"api_key":"`+fakeKey+`"}`)
+		if tested["ok"] != true {
+			t.Fatalf("tested %v", tested)
+		}
+		fake.mu.Lock()
+		modelHeaders := fake.modelHeaders[0]
+		fake.mu.Unlock()
+		if modelHeaders.Get("x-magic-feature") != "ai-agent-chat" || modelHeaders.Get("x-magic-user") != UserHash(f.ownerID) {
+			t.Fatalf("model list headers %v", modelHeaders)
+		}
+
+		events := f.ask(f.member, f.conversation(f.member), "hi")
+		if text(events) != "Hi" {
+			t.Fatalf("events %v", events)
+		}
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		headers, body := fake.headers[0], fake.bodies[0]
+		if headers.Get("x-api-key") != "sk-litellm-0123456789abcdef" || headers.Get("x-magic-user") != UserHash(f.memberID) ||
+			headers.Get("x-magic-feature") != "ai-agent-chat" {
+			t.Fatalf("headers %v", headers)
+		}
+		if _, set := body["fallbacks"]; set || headers.Get("anthropic-beta") != "" {
+			t.Fatalf("fallbacks through a gateway: %v", body)
+		}
+	})
+}
+
+func TestWithoutAGatewayOnlyAnthropicKeysAreAccepted(t *testing.T) {
+	if !validKey("sk-ant-api03-abcdefghijklmnop", false) || validKey("sk-litellm-abcdefghijklmnop", false) ||
+		!validKey("sk-litellm-abcdefghijklmnop", true) || validKey("sk-short", true) ||
+		validKey("sk-with space-abcdefghijk", true) {
+		t.Fatal("key rules")
+	}
+	eachBackend(t, Options{}, func(t *testing.T, f *routeFixture) {
+		if view := f.ok(f.owner, http.MethodGet, f.path("/settings"), ""); view["gateway"] != false {
+			t.Fatalf("view %v", view)
+		}
+		status, refused := f.call(f.owner, http.MethodPut, f.path("/settings"),
+			`{"model":"claude-sonnet-5-5","api_key":"sk-litellm-0123456789abcdef"}`)
+		if status != http.StatusUnprocessableEntity || !strings.Contains(fmt.Sprint(refused), "Anthropic API key") {
+			t.Fatalf("refused %d %v", status, refused)
+		}
+	})
+}
+
+func TestOptionsFromConfigPrefersTheGateway(t *testing.T) {
+	t.Setenv(DevBaseURLEnv, "http://127.0.0.1:18960")
+	direct := OptionsFromConfig(nil, config.AIConfig{}, true)
+	if direct.BaseURL != "http://127.0.0.1:18960" || direct.Gateway != nil {
+		t.Fatalf("%+v", direct)
+	}
+	if production := OptionsFromConfig(nil, config.AIConfig{}, false); production.BaseURL != DefaultBaseURL {
+		t.Fatal(production.BaseURL)
+	}
+	through := OptionsFromConfig(nil, config.AIConfig{BaseURL: "https://ai.example.com", GatewayUserHeader: "x-u",
+		GatewayHeaders: []config.GatewayHeader{{Name: "x-a", Value: "1"}}}, true)
+	if through.BaseURL != "https://ai.example.com" || through.Gateway == nil || through.Gateway.UserHeader != "x-u" ||
+		len(through.Gateway.Headers) != 1 {
+		t.Fatalf("%+v", through)
+	}
 }

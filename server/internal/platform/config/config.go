@@ -410,6 +410,14 @@ type AIConfig struct {
 	// MaxDailyTokens (ORBIT_AI_MAX_DAILY_TOKENS) caps the daily token limit of a workspace on AnthropicKey; 0 for
 	// the default.
 	MaxDailyTokens uint64
+	// BaseURL (ORBIT_AI_ANTHROPIC_BASE_URL) is an Anthropic-compatible gateway that takes Ask AI's requests instead
+	// of Anthropic, without a trailing / or /v1; "" for Anthropic itself.
+	BaseURL string
+	// GatewayHeaders (ORBIT_AI_GATEWAY_HEADERS) go with every request to the gateway.
+	GatewayHeaders []GatewayHeader
+	// GatewayUserHeader (ORBIT_AI_GATEWAY_USER_HEADER) is the lower-case name of a header that carries the SHA-256
+	// (hex) of the member's id; "" for none.
+	GatewayUserHeader string
 }
 
 type apnsEnvironment struct{ key, keyID, teamID, topic *string }
@@ -731,6 +739,7 @@ func applyEnvironment(config *Config, env map[string]string) error {
 	}
 	var billing billingEnvironment
 	var apns apnsEnvironment
+	var aiGateway aiGatewayEnvironment
 
 	keys := make([]string, 0, len(env))
 	for key := range env {
@@ -887,6 +896,12 @@ func applyEnvironment(config *Config, env map[string]string) error {
 			}
 		case aiMaxDailyTokensEnv:
 			config.AI.MaxDailyTokens, err = parseEnv(key, value, parsePositive[uint64])
+		case aiAnthropicBaseURLEnv:
+			aiGateway.baseURL = &valueCopy
+		case aiGatewayHeadersEnv:
+			aiGateway.headers = &valueCopy
+		case aiGatewayUserHeaderEnv:
+			aiGateway.userHeader = &valueCopy
 		default:
 			if name, ok := strings.CutPrefix(key, rateLimitsEnvPrefix); ok {
 				if setting := config.RateLimits.setting(asciiLower(name)); setting != nil {
@@ -911,6 +926,9 @@ func applyEnvironment(config *Config, env map[string]string) error {
 		return err
 	}
 	if config.APNS, err = apns.config(); err != nil {
+		return err
+	}
+	if err = aiGateway.apply(&config.AI, config.Environment == EnvironmentDevelopment); err != nil {
 		return err
 	}
 	if config.Instance, err = instanceFromEnvironment(env); err != nil {
