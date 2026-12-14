@@ -51,15 +51,23 @@ gateway must speak the Anthropic Messages API (`POST /v1/messages`, `GET /v1/mod
 - The key (a workspace's key in Settings → AI, or `ORBIT_AI_ANTHROPIC_KEY`) is then the gateway's key, for LiteLLM a
   virtual key. Ask AI sends it as `x-api-key` and accepts any key that starts with `sk-` (without a gateway: `sk-ant-`).
   The Settings → AI page says so.
+- **Keys saved before the gateway was turned on stay as they are**: from then on Ask AI sends them to the gateway,
+  which refuses them (and sees them). Remove such a workspace key, and `ORBIT_AI_ANTHROPIC_KEY`, and replace them with
+  gateway keys when you turn the gateway on; revoke an Anthropic key that went to a gateway you do not run yourself.
 - `ORBIT_AI_GATEWAY_HEADERS` (optional): fixed headers for every request, as `name=value` pairs separated by commas,
   at most 10. A name starts with `x-` and has only lower-case letters, digits and dashes (it is lower-cased; never
   `x-api-key`); a value is 1 to 256 visible ASCII characters and spaces, without commas. The values are not logged.
-- `ORBIT_AI_GATEWAY_USER_HEADER` (optional): the name of an `x-` header that carries the SHA-256 (64 hex digits) of
-  the member's id, so the gateway can count usage per member without learning who they are. It is sent with the
-  model requests of a run and with the Test button's model list (the hash of the admin who tests).
+- `ORBIT_AI_GATEWAY_USER_HEADER` (optional): the name of an `x-` header that carries an HMAC-SHA256 (64 hex digits) of
+  the member's id, under a key derived from `ORBIT_APP_KEY` (HKDF, label `orbit ask-ai gateway user v1`). The same
+  member always gets the same value on this server, so the gateway can count usage per member, and the value does not
+  give away the member's id. It is not anonymous: every request still carries the member's name and email in the
+  system prompt, so the gateway can see who asks. It is sent with the model requests of a run and with the Test
+  button's model list (the value of the admin who tests). Without an app key no such header is sent.
 - Behind a gateway Ask AI does not ask for Anthropic's server-side refusal fallback (the `fallbacks` body field and its
   `anthropic-beta` header): a gateway such as LiteLLM reads a `fallbacks` field as its own setting. A refused answer
   then ends with Ask AI's refusal notice.
+- An error message from the gateway (up to 300 characters) reaches the member in the chat and the admin on the Test
+  button, as Anthropic's do. Do not let the gateway put secrets or other members' data in its error messages.
 - The usage and costs in Settings → AI are what the gateway reports in Anthropic's format, priced at Anthropic's list
   prices: an estimate. The gateway's own bill is what counts.
 - The server refuses to start when a gateway variable is not valid, or when `ORBIT_AI_GATEWAY_*` is set without

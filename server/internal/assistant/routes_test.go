@@ -705,7 +705,7 @@ func TestThroughAGatewayKeysRequestsAndSettingsUseIt(t *testing.T) {
 	fake := &fakeAnthropic{}
 	anthropic := fake.serve(t)
 	gateway := &Gateway{Headers: []config.GatewayHeader{{Name: "x-magic-feature", Value: "ai-agent-chat"}},
-		UserHeader: "x-magic-user"}
+		UserHeader: "x-magic-user", UserKey: GatewayUserKey(testAppKey)}
 	eachBackend(t, Options{BaseURL: anthropic.baseURL, Gateway: gateway}, func(t *testing.T, f *routeFixture) {
 		// the real client, against the fake gateway
 		f.service.options.NewProvider = nil
@@ -737,7 +737,7 @@ func TestThroughAGatewayKeysRequestsAndSettingsUseIt(t *testing.T) {
 		fake.mu.Lock()
 		modelHeaders := fake.modelHeaders[0]
 		fake.mu.Unlock()
-		if modelHeaders.Get("x-magic-feature") != "ai-agent-chat" || modelHeaders.Get("x-magic-user") != UserHash(f.ownerID) {
+		if modelHeaders.Get("x-magic-feature") != "ai-agent-chat" || modelHeaders.Get("x-magic-user") != UserHash(gateway.UserKey, f.ownerID) {
 			t.Fatalf("model list headers %v", modelHeaders)
 		}
 
@@ -748,7 +748,7 @@ func TestThroughAGatewayKeysRequestsAndSettingsUseIt(t *testing.T) {
 		fake.mu.Lock()
 		defer fake.mu.Unlock()
 		headers, body := fake.headers[0], fake.bodies[0]
-		if headers.Get("x-api-key") != "sk-litellm-0123456789abcdef" || headers.Get("x-magic-user") != UserHash(f.memberID) ||
+		if headers.Get("x-api-key") != "sk-litellm-0123456789abcdef" || headers.Get("x-magic-user") != UserHash(gateway.UserKey, f.memberID) ||
 			headers.Get("x-magic-feature") != "ai-agent-chat" {
 			t.Fatalf("headers %v", headers)
 		}
@@ -785,10 +785,10 @@ func TestOptionsFromConfigPrefersTheGateway(t *testing.T) {
 	if production := OptionsFromConfig(nil, config.AIConfig{}, false); production.BaseURL != DefaultBaseURL {
 		t.Fatal(production.BaseURL)
 	}
-	through := OptionsFromConfig(nil, config.AIConfig{BaseURL: "https://ai.example.com", GatewayUserHeader: "x-u",
+	through := OptionsFromConfig(testAppKey, config.AIConfig{BaseURL: "https://ai.example.com", GatewayUserHeader: "x-u",
 		GatewayHeaders: []config.GatewayHeader{{Name: "x-a", Value: "1"}}}, true)
 	if through.BaseURL != "https://ai.example.com" || through.Gateway == nil || through.Gateway.UserHeader != "x-u" ||
-		len(through.Gateway.Headers) != 1 {
+		len(through.Gateway.Headers) != 1 || len(through.Gateway.UserKey) != 32 {
 		t.Fatalf("%+v", through)
 	}
 }

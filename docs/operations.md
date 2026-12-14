@@ -55,7 +55,7 @@ Orbit reads its configuration only from environment variables that start with `O
 | `ORBIT_AI_MAX_DAILY_TOKENS` | `2000000` | The highest daily token limit of a workspace that uses `ORBIT_AI_ANTHROPIC_KEY`. A positive whole number; Orbit does not start with another value. |
 | `ORBIT_AI_ANTHROPIC_BASE_URL` | none (Anthropic) | An Anthropic-compatible gateway, such as LiteLLM, that takes Ask AI's requests instead of Anthropic: an `https` address without user info, query or fragment (a trailing `/v1` is dropped; loopback `http` only with `ORBIT_ENV=development`). Workspace keys and `ORBIT_AI_ANTHROPIC_KEY` are then the gateway's keys. See [Ask AI](assistant.md#through-a-gateway). |
 | `ORBIT_AI_GATEWAY_HEADERS` | none | With the gateway only: fixed `x-` headers for every request, as `name=value,name=value` (at most 10). |
-| `ORBIT_AI_GATEWAY_USER_HEADER` | none | With the gateway only: the name of an `x-` header that carries the SHA-256 (hex) of the member's id. |
+| `ORBIT_AI_GATEWAY_USER_HEADER` | none | With the gateway only: the name of an `x-` header that carries an HMAC-SHA256 (hex) of the member's id, keyed from `ORBIT_APP_KEY`. Not anonymous: the requests still carry the member's name and email. |
 
 Create the app key once with `openssl rand -base64 32` and keep a copy outside the server. Orbit does not start without it. See [Email, registration and the app key](#email-registration-and-the-app-key).
 

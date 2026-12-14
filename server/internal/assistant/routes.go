@@ -80,7 +80,8 @@ func OptionsFromConfig(appKey *[32]byte, ai config.AIConfig, development bool) O
 	switch raw := os.Getenv(DevBaseURLEnv); {
 	case ai.BaseURL != "":
 		options.BaseURL = ai.BaseURL
-		options.Gateway = &Gateway{Headers: ai.GatewayHeaders, UserHeader: ai.GatewayUserHeader}
+		options.Gateway = &Gateway{Headers: ai.GatewayHeaders, UserHeader: ai.GatewayUserHeader,
+			UserKey: GatewayUserKey(appKey)}
 	case raw != "" && development && isLoopbackURL(raw):
 		options.BaseURL = raw
 	}

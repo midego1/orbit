@@ -11,6 +11,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -80,13 +82,29 @@ type Gateway struct {
 	Headers []config.GatewayHeader
 	// UserHeader carries UserHash of the member a request is for; "" for none.
 	UserHeader string
+	// UserKey keys UserHash (GatewayUserKey of the app key); without it no user header is sent.
+	UserKey []byte
 }
 
-// UserHash is the SHA-256 of a member's id, as 64 lower-case hex digits: the gateway can count usage per member
-// without learning who it is.
-func UserHash(userID id.ID) string {
-	sum := sha256.Sum256([]byte(userID.String()))
-	return hex.EncodeToString(sum[:])
+// GatewayUserKey is the key of the member hashes: HKDF-SHA256 of the app key, label "orbit ask-ai gateway user v1".
+// Without the app key a hash of an id could be undone by hashing every id of the database.
+func GatewayUserKey(appKey *[32]byte) []byte {
+	if appKey == nil {
+		return nil
+	}
+	key, err := hkdf.Key(sha256.New, appKey[:], nil, "orbit ask-ai gateway user v1", 32)
+	if err != nil {
+		return nil
+	}
+	return key
+}
+
+// UserHash is the HMAC-SHA256 of a member's id under key, as 64 lower-case hex digits: the same member always gets the
+// same value on this server, so the gateway can count usage per member, but the value does not give the id away.
+func UserHash(key []byte, userID id.ID) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(userID.String()))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // WithGateway sends the requests through a gateway: with its headers (the user header for userID, when set), and
@@ -101,8 +119,8 @@ func (a *Anthropic) WithGateway(gateway *Gateway, userID id.ID) *Anthropic {
 	for _, header := range gateway.Headers {
 		a.gatewayHeaders = append(a.gatewayHeaders, [2]string{header.Name, header.Value.Expose()})
 	}
-	if gateway.UserHeader != "" && !userID.IsZero() {
-		a.gatewayHeaders = append(a.gatewayHeaders, [2]string{gateway.UserHeader, UserHash(userID)})
+	if gateway.UserHeader != "" && len(gateway.UserKey) > 0 && !userID.IsZero() {
+		a.gatewayHeaders = append(a.gatewayHeaders, [2]string{gateway.UserHeader, UserHash(gateway.UserKey, userID)})
 	}
 	return a
 }

@@ -167,6 +167,9 @@ and the key in Settings → AI (or `ORBIT_AI_ANTHROPIC_KEY`) is a LiteLLM virtua
 ("Through a gateway"). Orbit refuses to start in production with an `ORBIT_*` variable it does not know, or with a
 gateway setting that is not valid.
 
+When the gateway is turned on, replace every Anthropic key that is already saved (workspace keys in Settings → AI, and
+`ORBIT_AI_ANTHROPIC_KEY`) with a LiteLLM virtual key: Ask AI would otherwise send the Anthropic key to LiteLLM.
+
 Environment (all optional; see `docs/assistant.md` and `docs/operations.md`):
 
 | Variable | What |
@@ -177,7 +180,7 @@ Environment (all optional; see `docs/assistant.md` and `docs/operations.md`):
 | `ORBIT_AI_MAX_DAILY_TOKENS` | The daily token cap of a workspace on the server-wide key (default 2000000). |
 | `ORBIT_AI_ANTHROPIC_BASE_URL` | The gateway (our LiteLLM): `https`, no user info, query or fragment; a trailing `/v1` is dropped. |
 | `ORBIT_AI_GATEWAY_HEADERS` | Fixed `x-` headers for LiteLLM, as `name=value,name=value` (at most 10). |
-| `ORBIT_AI_GATEWAY_USER_HEADER` | An `x-` header with the SHA-256 of the member's id, for usage per member in LiteLLM. |
+| `ORBIT_AI_GATEWAY_USER_HEADER` | An `x-` header with an HMAC-SHA256 of the member's id (keyed from the app key), for usage per member in LiteLLM. |
 | `ORBIT_DEV_AI_ANTHROPIC_BASE_URL` | Development only (`ORBIT_ENV=development`, loopback `http`): a stand-in model. |
 
 Without a server-wide key, a workspace owner or admin saves the workspace's key (behind the gateway: its LiteLLM

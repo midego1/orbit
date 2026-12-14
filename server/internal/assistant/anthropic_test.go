@@ -329,6 +329,7 @@ func TestAnthropicThroughAGatewaySendsItsHeadersAndNoFallbacks(t *testing.T) {
 	provider := fake.serve(t).WithGateway(&Gateway{
 		Headers:    []config.GatewayHeader{{Name: "x-magic-feature", Value: "ai-agent-chat"}},
 		UserHeader: "x-magic-user",
+		UserKey:    []byte("test-user-key"),
 	}, member)
 	request := testRequest()
 	request.Model = "claude-sonnet-5-5" // a model that gets fallbacks from Anthropic itself
@@ -337,7 +338,7 @@ func TestAnthropicThroughAGatewaySendsItsHeadersAndNoFallbacks(t *testing.T) {
 	}
 	headers := fake.headers[0]
 	if headers.Get("x-magic-feature") != "ai-agent-chat" || headers.Get("x-api-key") != fakeKey ||
-		headers.Get("x-magic-user") != "2f851560f3340e9d007f8bde461f969aa4dd891b86f1c6d90730806f9f4943f5" {
+		headers.Get("x-magic-user") != "81d032c81b0b5798b669f56d022ffc5c53fb68be17f7f717cd6db0678245661c" {
 		t.Fatalf("headers %v", headers)
 	}
 	if _, set := fake.bodies[0]["fallbacks"]; set || headers.Get("anthropic-beta") != "" {
@@ -353,10 +354,31 @@ func TestAnthropicThroughAGatewaySendsItsHeadersAndNoFallbacks(t *testing.T) {
 		t.Fatalf("printed %s", printed)
 	}
 	// without a member (none known), no user header; without a gateway, nothing changes
-	if bare := NewAnthropic(nil, "https://ai.example.com", fakeKey).WithGateway(&Gateway{UserHeader: "x-u"}, id.ID{}); len(bare.gatewayHeaders) != 0 || !bare.gateway {
+	if bare := NewAnthropic(nil, "https://ai.example.com", fakeKey).WithGateway(&Gateway{UserHeader: "x-u", UserKey: []byte("k")}, id.ID{}); len(bare.gatewayHeaders) != 0 || !bare.gateway {
 		t.Fatalf("%+v", bare.gatewayHeaders)
 	}
 	if direct := NewAnthropic(nil, DefaultBaseURL, fakeKey).WithGateway(nil, member); direct.gateway || direct.gatewayHeaders != nil {
 		t.Fatal("no gateway")
+	}
+}
+
+func TestTheMemberHashIsKeyedByTheAppKey(t *testing.T) {
+	appKey := &[32]byte{1, 2, 3}
+	key := GatewayUserKey(appKey)
+	if fmt.Sprintf("%x", key) != "7b2e9f69c31bb35288edd04c75f03f7b987199a3e9e1ce7a29efb0a7e5f5de84" {
+		t.Fatalf("key %x", key)
+	}
+	member := id.MustParse("0198c3f0-5a1b-7c2d-8e3f-405162738495")
+	other := GatewayUserKey(&[32]byte{9})
+	if UserHash(key, member) == UserHash(other, member) || UserHash(key, member) != UserHash(GatewayUserKey(appKey), member) {
+		t.Fatal("the hash depends on the app key, and only on it")
+	}
+	// without an app key: no key, so no user header
+	if GatewayUserKey(nil) != nil {
+		t.Fatal("a key without an app key")
+	}
+	provider := NewAnthropic(nil, "https://ai.example.com", fakeKey).WithGateway(&Gateway{UserHeader: "x-u"}, member)
+	if len(provider.gatewayHeaders) != 0 {
+		t.Fatalf("%v", provider.gatewayHeaders)
 	}
 }
