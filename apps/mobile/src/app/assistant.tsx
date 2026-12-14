@@ -200,6 +200,10 @@ function Chat({ conversation, page, chatModels, modelNote, setModelNote, onNewCh
   const { thread, run, send, answer, stop, undo } = useAssistantChat(conversation, page)
   const [draft, setDraft] = useState('')
   const [mentions, setMentions] = useState<Mention[]>([])
+  // what a model pick did (or why not) is read out: VoiceOver has no live regions
+  useEffect(() => {
+    if (Platform.OS === 'ios' && modelNote) AccessibilityInfo.announceForAccessibility(modelNote)
+  }, [modelNote])
   const scroll = useRef<ScrollViewInstance>(null)
   const input = useRef<TextInputInstance>(null)
   const { messages, running, interrupt } = thread
@@ -275,7 +279,8 @@ function Chat({ conversation, page, chatModels, modelNote, setModelNote, onNewCh
             </View>
           ) : null}
         </ScrollView>
-        {modelNote ? <Text className="mx-3 mb-2 text-[12px] text-muted-foreground">{modelNote}</Text> : null}
+        {/* a live region (TalkBack) that stays mounted; VoiceOver hears the note from the effect above */}
+        <View accessibilityLiveRegion="polite">{modelNote ? <Text className="mx-3 mb-2 text-[12px] text-muted-foreground">{modelNote}</Text> : null}</View>
         {thread.fallback ? (
           <Text className="mx-3 mb-2 text-[12px] text-muted-foreground">{`${modelName(thread.fallback.previous)} is no longer allowed in this workspace, so this chat now uses ${modelName(thread.fallback.model)}.`}</Text>
         ) : null}
@@ -311,7 +316,8 @@ function Chat({ conversation, page, chatModels, modelNote, setModelNote, onNewCh
           waiting={waiting}
           onSend={submit}
           onStop={stop}
-          onNewChat={onNewChat}
+          // "/new" in a chat without messages only clears the field, as the header has no New chat there
+          onNewChat={() => (empty ? undefined : onNewChat())}
           newChatDisabled={running || newChatPending}
           // while a run works the model stays: "/model …" says so instead of picking
           chatModels={running ? { ...chatModels, onPick: () => setModelNote('The model can change when Ask AI is done.') } : chatModels}

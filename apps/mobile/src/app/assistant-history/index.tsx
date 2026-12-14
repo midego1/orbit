@@ -45,6 +45,8 @@ export default function AssistantHistoryScreen() {
         try {
           const renamed = await renameConversation(client, workspaceId, conversation.id, title)
           patch((rows) => rows.map((row) => (row.id === conversation.id ? { ...row, title: renamed.title } : row)))
+          // the open chat keeps its new name too
+          queryClient.setQueryData<AssistantStatus>(assistantKeys.status(workspaceId), (old) => (old?.conversation?.id === conversation.id ? { ...old, conversation: { ...old.conversation, title: renamed.title } } : old))
         } catch (failure) {
           throw new Error(assistantProblem(failure, 'The chat could not be renamed.'))
         }
