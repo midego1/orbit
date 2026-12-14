@@ -1,9 +1,11 @@
 package assistant
 
-// Ask AI conversations, kept server-side for a few hours: one current conversation per user and workspace, its
-// transcript (what the model sees), its AG-UI messages (what a reload shows), the approval waiting for the user (with
-// the exact arguments, which are never taken back from the client) and the tools the user allowed for the
-// conversation. A lease makes sure a conversation has one run at a time, over every server of the database.
+// Ask AI conversations, kept server-side for their member only: one active conversation per user and workspace (the
+// one the panel shows) and the archived ones of the history. Each holds its transcript (what the model sees), its
+// AG-UI messages (what a reload or the history shows), the approval waiting for the user (with the exact arguments,
+// which are never taken back from the client) and the tools the user allowed for the conversation. A lease makes sure
+// a conversation has one run at a time, over every server of the database. Only the active conversation runs:
+// switching away retires its waiting approval (retire in engine.go), so an old approval can never be applied later.
 
 import (
 	"bytes"
@@ -11,7 +13,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/coollabsio/orbit/server/internal/platform/db"
 	"github.com/coollabsio/orbit/server/internal/platform/id"
@@ -20,8 +26,17 @@ import (
 )
 
 const (
-	// conversationTTL is how long a conversation lives after its last activity.
-	conversationTTL = 6 * 60 * 60 * 1000
+	// conversationTTL is how long a conversation is kept after its last use (the history's retention).
+	conversationTTL = 30 * 24 * 60 * 60 * 1000
+	// idleWindow: the panel opens the active conversation only while it was used within this time; after that a new
+	// chat starts and the old one stays in the history.
+	idleWindow = 6 * 60 * 60 * 1000
+	// maxConversations is the most conversations kept per member and workspace; a new chat prunes the oldest.
+	maxConversations = 100
+	// titleRunes: a derived title is the first message cut to this many characters.
+	titleRunes = 80
+	// maxTitleRunes is the longest title a member may give a conversation.
+	maxTitleRunes = 120
 	// maxStateBytes: a conversation whose state grows past this takes no new messages ("start a new chat").
 	maxStateBytes = 2 * 1024 * 1024
 )
@@ -101,6 +116,124 @@ type Conversation struct {
 	ExpiresAt   int64
 	// BusyUntil: a run holds the conversation until this time.
 	BusyUntil *int64
+	// Title is the first message, cut short, or the member's own name for the chat; nil before the first message.
+	Title        *string
+	MessageCount int64
+	// Active: the member's current conversation in the workspace (the others are history).
+	Active    bool
+	CreatedAt int64
+	UpdatedAt int64
+}
+
+// Summary is a conversation as the history lists it (no transcript).
+type Summary struct {
+	ID           id.ID
+	Title        *string
+	MessageCount int64
+	Active       bool
+	CreatedAt    int64
+	UpdatedAt    int64
+}
+
+// Cursor is the position after the last row of a history page.
+type Cursor struct {
+	UpdatedAt int64
+	ID        id.ID
+}
+
+// String is the cursor as the API gives it: "<updated_at>.<id>".
+func (c Cursor) String() string { return strconv.FormatInt(c.UpdatedAt, 10) + "." + c.ID.String() }
+
+// ParseCursor reads a cursor of String; false when it is not one.
+func ParseCursor(raw string) (Cursor, bool) {
+	at, rawID, ok := strings.Cut(raw, ".")
+	if !ok {
+		return Cursor{}, false
+	}
+	updatedAt, err := strconv.ParseInt(at, 10, 64)
+	if err != nil {
+		return Cursor{}, false
+	}
+	conversationID, err := id.Parse(rawID)
+	if err != nil {
+		return Cursor{}, false
+	}
+	return Cursor{UpdatedAt: updatedAt, ID: conversationID}, true
+}
+
+// SwitchResult is what switching to a conversation (a new one, or one of the history) did.
+type SwitchResult int
+
+const (
+	Switched SwitchResult = iota
+	// SwitchBusy: a run holds one of the member's conversations: stop it first.
+	SwitchBusy
+	// SwitchNotFound: no such conversation for this member (or it expired).
+	SwitchNotFound
+)
+
+// deriveTitle is the title a conversation gets from its first message: line breaks and tabs become spaces, the text
+// is trimmed and cut at titleRunes (the migration that made the history uses the same rule). nil when it is empty.
+func deriveTitle(text string) *string {
+	flat := strings.Trim(strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(text), " ")
+	if flat == "" {
+		return nil
+	}
+	if utf8.RuneCountInString(flat) <= titleRunes {
+		return &flat
+	}
+	cut := strings.TrimRight(string([]rune(flat)[:titleRunes-1]), " ") + "…"
+	return &cut
+}
+
+// CleanTitle is a title the member typed: runs of whitespace become one space. false when it is empty, too long, or
+// holds a control or bidi character.
+func CleanTitle(text string) (string, bool) {
+	for _, r := range text {
+		if (unicode.IsControl(r) && !unicode.IsSpace(r)) || unicode.Is(unicode.Bidi_Control, r) {
+			return "", false
+		}
+	}
+	title := strings.Join(strings.Fields(text), " ")
+	if title == "" || utf8.RuneCountInString(title) > maxTitleRunes {
+		return "", false
+	}
+	return title, true
+}
+
+// firstMessageTitle is the title of a conversation's first user message, as the panel shows it.
+func firstMessageTitle(state *ConversationState) *string {
+	for _, message := range state.Display {
+		if message["role"] != "user" {
+			continue
+		}
+		text, _ := message["content"].(string)
+		return deriveTitle(text)
+	}
+	return nil
+}
+
+// messageCount is the user and assistant messages the panel shows.
+func messageCount(state *ConversationState) int64 {
+	var count int64
+	for _, message := range state.Display {
+		if role := message["role"]; role == "user" || role == "assistant" {
+			count++
+		}
+	}
+	return count
+}
+
+// retiredJSON is the state as retire leaves it, encoded; not valid when retiring changes nothing.
+func retiredJSON(state ConversationState) (sql.NullString, error) {
+	if !retire(&state) {
+		return sql.NullString{}, nil
+	}
+	encoded, err := encodeState(&state)
+	if err != nil {
+		return sql.NullString{}, err
+	}
+	return sql.NullString{String: string(encoded), Valid: true}, nil
 }
 
 // Store keeps the conversations.
@@ -110,15 +243,25 @@ type Store struct {
 
 func NewStore(database *db.Database) *Store { return &Store{db: database} }
 
-const conversationColumns = "id, workspace_id, user_id, state_json, expires_at, run_until"
+const conversationColumns = "id, workspace_id, user_id, state_json, expires_at, run_until, title, message_count, " +
+	"active, created_at, updated_at"
+
+const summaryColumns = "id, title, message_count, active, created_at, updated_at"
 
 func scanConversation(row interface{ Scan(...any) error }) (*Conversation, error) {
 	var c Conversation
 	var state string
 	var busy sql.NullInt64
-	if err := row.Scan(&c.ID, &c.WorkspaceID, &c.UserID, &state, &c.ExpiresAt, &busy); err != nil {
+	var title sql.NullString
+	var active int64
+	if err := row.Scan(&c.ID, &c.WorkspaceID, &c.UserID, &state, &c.ExpiresAt, &busy, &title, &c.MessageCount,
+		&active, &c.CreatedAt, &c.UpdatedAt); err != nil {
 		return nil, err
 	}
+	if title.Valid {
+		c.Title = &title.String
+	}
+	c.Active = active == 1
 	decoded, err := decodeState([]byte(state))
 	if err != nil {
 		return nil, err
@@ -153,23 +296,210 @@ func optional(c *Conversation, err error) (*Conversation, error) {
 	return c, err
 }
 
-// Current is the user's current conversation in the workspace, if one is still alive.
-func (s *Store) Current(ctx context.Context, workspaceID, userID id.ID, now timestamp.Millis) (*Conversation, error) {
-	return optional(scanConversation(s.db.Pool().QueryRowContext(ctx, "SELECT "+conversationColumns+
-		" FROM assistant_conversations WHERE workspace_id = $1 AND user_id = $2 AND expires_at > $3 "+
-		"ORDER BY updated_at DESC, id DESC LIMIT 1", workspaceID, userID, now)))
+func scanSummary(row interface{ Scan(...any) error }) (Summary, error) {
+	var summary Summary
+	var title sql.NullString
+	var active int64
+	if err := row.Scan(&summary.ID, &title, &summary.MessageCount, &active, &summary.CreatedAt,
+		&summary.UpdatedAt); err != nil {
+		return summary, err
+	}
+	if title.Valid {
+		summary.Title = &title.String
+	}
+	summary.Active = active == 1
+	return summary, nil
 }
 
-// Get is the conversation, only for its own user and workspace, while it lives.
+// Current is the conversation the panel opens: the user's active one in the workspace, while it was used within
+// idleWindow (after that the panel starts a new chat; the old one stays in the history).
+func (s *Store) Current(ctx context.Context, workspaceID, userID id.ID, now timestamp.Millis) (*Conversation, error) {
+	return optional(scanConversation(s.db.Pool().QueryRowContext(ctx, "SELECT "+conversationColumns+
+		" FROM assistant_conversations WHERE workspace_id = $1 AND user_id = $2 AND active = 1 AND expires_at > $3 "+
+		"AND updated_at > $4", workspaceID, userID, now, now.Int64()-idleWindow)))
+}
+
+// Get is the conversation, only for its own user and workspace, while it is kept (active or not).
 func (s *Store) Get(ctx context.Context, conversationID, workspaceID, userID id.ID, now timestamp.Millis) (*Conversation, error) {
 	return optional(scanConversation(s.db.Pool().QueryRowContext(ctx, "SELECT "+conversationColumns+
 		" FROM assistant_conversations WHERE id = $1 AND workspace_id = $2 AND user_id = $3 AND expires_at > $4",
 		conversationID, workspaceID, userID, now)))
 }
 
-// Create starts a new conversation and drops the user's earlier ones in this workspace (and any conversation of the
-// workspace that expired). It returns nil while a run holds the current one.
+// GetActive is the conversation only while it is the user's active one: the only one a run may use.
+func (s *Store) GetActive(ctx context.Context, conversationID, workspaceID, userID id.ID, now timestamp.Millis) (*Conversation, error) {
+	c, err := s.Get(ctx, conversationID, workspaceID, userID, now)
+	if err != nil || c == nil || !c.Active {
+		return nil, err
+	}
+	return c, nil
+}
+
+// List is the user's own conversations in the workspace that have messages, newest use first, after the before
+// cursor. It asks for one more than limit, so the caller knows whether another page follows.
+func (s *Store) List(ctx context.Context, workspaceID, userID id.ID, before *Cursor, limit int64, now timestamp.Millis) ([]Summary, error) {
+	query := db.NewSqlBuilder("SELECT " + summaryColumns + " FROM assistant_conversations WHERE workspace_id = ")
+	query.PushBind(workspaceID).Push(" AND user_id = ").PushBind(userID).
+		Push(" AND message_count > 0 AND expires_at > ").PushBind(now)
+	if before != nil {
+		query.Push(" AND (updated_at < ").PushBind(before.UpdatedAt).Push(" OR (updated_at = ").
+			PushBind(before.UpdatedAt).Push(" AND id < ").PushBind(before.ID).Push("))")
+	}
+	query.Push(" ORDER BY updated_at DESC, id DESC LIMIT ").PushBind(limit + 1)
+	rows, err := s.db.Pool().QueryContext(ctx, query.SQL(), query.Args()...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	summaries := []Summary{}
+	for rows.Next() {
+		summary, err := scanSummary(rows)
+		if err != nil {
+			return nil, err
+		}
+		summaries = append(summaries, summary)
+	}
+	return summaries, rows.Err()
+}
+
+// Create starts a new conversation. The user's active one is archived (deleted when it has no messages) and its
+// waiting approval expires; expired conversations of the workspace go, and the user's oldest ones beyond
+// maxConversations. It returns nil while a run holds one of the user's conversations.
 func (s *Store) Create(ctx context.Context, workspaceID, userID id.ID, nonce string, now timestamp.Millis) (*Conversation, error) {
+	c, result, err := s.switchTo(ctx, workspaceID, userID, nil, nonce, now)
+	if err != nil || result != Switched {
+		return nil, err
+	}
+	return c, nil
+}
+
+// Resume makes one of the user's earlier conversations the active one again (it moves to the top of the history).
+// The conversation that was active is archived as by Create.
+func (s *Store) Resume(ctx context.Context, conversationID, workspaceID, userID id.ID, now timestamp.Millis) (*Conversation, SwitchResult, error) {
+	return s.switchTo(ctx, workspaceID, userID, &conversationID, "", now)
+}
+
+// switchTo makes target (nil: a new conversation) the user's active conversation. The states are read and retired
+// before the write transaction (they can be large); inside it, the versions read are checked again. A run that saved
+// in between, or another switch (another tab), makes the check fail: the switch starts over.
+func (s *Store) switchTo(ctx context.Context, workspaceID, userID id.ID, target *id.ID, nonce string,
+	now timestamp.Millis) (*Conversation, SwitchResult, error) {
+	for attempt := 0; attempt < 3; attempt++ {
+		active, err := optional(scanConversation(s.db.Pool().QueryRowContext(ctx, "SELECT "+conversationColumns+
+			" FROM assistant_conversations WHERE workspace_id = $1 AND user_id = $2 AND active = 1",
+			workspaceID, userID)))
+		if err != nil {
+			return nil, 0, err
+		}
+		// what continuing starts from: the conversation retired as well (an approval that still waits in it
+		// expires; "Allow in this chat" ends)
+		var resumed *Conversation
+		var resumedJSON sql.NullString
+		if target != nil {
+			if resumed, err = s.Get(ctx, *target, workspaceID, userID, now); err != nil {
+				return nil, 0, err
+			}
+			if resumed == nil {
+				return nil, SwitchNotFound, nil
+			}
+			if resumedJSON, err = retiredJSON(resumed.State); err != nil {
+				return nil, 0, err
+			}
+		}
+		var retiring *Conversation
+		var retiringJSON sql.NullString
+		if active != nil && (target == nil || active.ID != *target) {
+			retiring = active
+			if retiringJSON, err = retiredJSON(active.State); err != nil {
+				return nil, 0, err
+			}
+		}
+		c, result, retry, err := s.switchIn(ctx, workspaceID, userID, retiring, retiringJSON, resumed, resumedJSON,
+			nonce, now)
+		if err != nil || !retry {
+			return c, result, err
+		}
+	}
+	return nil, SwitchBusy, nil
+}
+
+// switchIn is the write transaction of switchTo; retry when what was read changed meanwhile.
+func (s *Store) switchIn(ctx context.Context, workspaceID, userID id.ID, retiring *Conversation, retiringJSON sql.NullString,
+	resumed *Conversation, resumedJSON sql.NullString, nonce string, now timestamp.Millis) (*Conversation, SwitchResult, bool, error) {
+	tx, err := s.db.WorkspaceTransaction(ctx, workspaceID.String())
+	if err != nil {
+		return nil, 0, false, err
+	}
+	defer tx.Rollback()
+	var busy db.Flag
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM assistant_conversations WHERE workspace_id = $1 "+
+		"AND user_id = $2 AND run_until IS NOT NULL AND run_until > $3)", workspaceID, userID, now).Scan(&busy); err != nil {
+		return nil, 0, false, err
+	}
+	if busy {
+		return nil, SwitchBusy, false, nil
+	}
+	// the active conversation must still be the one read (none, or the same version)
+	var nowActive struct {
+		id        id.ID
+		updatedAt int64
+	}
+	err = tx.QueryRowContext(ctx, "SELECT id, updated_at FROM assistant_conversations WHERE workspace_id = $1 "+
+		"AND user_id = $2 AND active = 1", workspaceID, userID).Scan(&nowActive.id, &nowActive.updatedAt)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, 0, false, err
+	}
+	found := err == nil
+	expected := retiring
+	if expected == nil && resumed != nil && resumed.Active {
+		expected = resumed
+	}
+	if found != (expected != nil) || (found && (nowActive.id != expected.ID || nowActive.updatedAt != expected.UpdatedAt)) {
+		return nil, 0, true, nil
+	}
+	if retiring != nil {
+		// archived: no run holds it any more, and none may (only the active one runs)
+		if retiring.MessageCount == 0 {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM assistant_conversations WHERE id = $1", retiring.ID); err != nil {
+				return nil, 0, false, err
+			}
+		} else if _, err := tx.ExecContext(ctx, "UPDATE assistant_conversations SET active = 0, run_id = NULL, "+
+			"run_until = NULL, stop_run_id = NULL, state_json = COALESCE($1, state_json) WHERE id = $2",
+			retiringJSON, retiring.ID); err != nil {
+			return nil, 0, false, err
+		}
+	}
+	if resumed == nil {
+		c, err := s.insert(ctx, tx, workspaceID, userID, nonce, now)
+		if err != nil {
+			return nil, 0, false, err
+		}
+		return c, Switched, false, tx.Commit()
+	}
+	result, err := tx.ExecContext(ctx, "UPDATE assistant_conversations SET active = 1, updated_at = $1, "+
+		"expires_at = $2, run_id = NULL, run_until = NULL, stop_run_id = NULL, state_json = COALESCE($3, state_json) "+
+		"WHERE id = $4 AND updated_at = $5 AND expires_at > $1",
+		now, now.Int64()+conversationTTL, resumedJSON, resumed.ID, resumed.UpdatedAt)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	if updated, err := result.RowsAffected(); err != nil {
+		return nil, 0, false, err
+	} else if updated != 1 {
+		// changed (or deleted) since it was read
+		return nil, 0, true, nil
+	}
+	c, err := scanConversation(tx.QueryRowContext(ctx, "SELECT "+conversationColumns+
+		" FROM assistant_conversations WHERE id = $1", resumed.ID))
+	if err != nil {
+		return nil, 0, false, err
+	}
+	return c, Switched, false, tx.Commit()
+}
+
+// insert adds a new active conversation, drops the workspace's expired ones and keeps the user's newest
+// maxConversations.
+func (s *Store) insert(ctx context.Context, tx *sql.Tx, workspaceID, userID id.ID, nonce string, now timestamp.Millis) (*Conversation, error) {
 	state := ConversationState{Nonce: nonce}
 	encoded, err := encodeState(&state)
 	if err != nil {
@@ -177,36 +507,76 @@ func (s *Store) Create(ctx context.Context, workspaceID, userID id.ID, nonce str
 	}
 	conversationID := id.New()
 	expiresAt := now.Int64() + conversationTTL
+	if _, err := tx.ExecContext(ctx, "DELETE FROM assistant_conversations WHERE workspace_id = $1 AND expires_at <= $2 "+
+		"AND (run_until IS NULL OR run_until <= $2)", workspaceID, now); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO assistant_conversations (id, workspace_id, user_id, state_json, "+
+		"created_at, updated_at, expires_at, message_count, active) VALUES ($1, $2, $3, $4, $5, $5, $6, 0, 1)",
+		conversationID, workspaceID, userID, string(encoded), now, expiresAt); err != nil {
+		return nil, err
+	}
+	// the cap: the newest maxConversations stay (the new one among them)
+	if _, err := tx.ExecContext(ctx, "DELETE FROM assistant_conversations WHERE workspace_id = $1 AND user_id = $2 "+
+		"AND active = 0 AND id NOT IN (SELECT id FROM assistant_conversations WHERE workspace_id = $1 AND user_id = $2 "+
+		"ORDER BY updated_at DESC, id DESC LIMIT $3)", workspaceID, userID, int64(maxConversations)); err != nil {
+		return nil, err
+	}
+	return &Conversation{ID: conversationID, WorkspaceID: workspaceID, UserID: userID, State: state,
+		ExpiresAt: expiresAt, Active: true, CreatedAt: now.Int64(), UpdatedAt: now.Int64()}, nil
+}
+
+// Rename gives one of the user's conversations a title of their own. nil when there is no such conversation for them.
+func (s *Store) Rename(ctx context.Context, conversationID, workspaceID, userID id.ID, title string, now timestamp.Millis) (*Summary, error) {
 	tx, err := s.db.WorkspaceTransaction(ctx, workspaceID.String())
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	var busy db.Flag
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM assistant_conversations WHERE workspace_id = $1 "+
-		"AND user_id = $2 AND run_until IS NOT NULL AND run_until > $3)", workspaceID, userID, now).Scan(&busy); err != nil {
+	result, err := tx.ExecContext(ctx, "UPDATE assistant_conversations SET title = $1 WHERE id = $2 AND workspace_id = $3 "+
+		"AND user_id = $4 AND expires_at > $5", title, conversationID, workspaceID, userID, now)
+	if err != nil {
 		return nil, err
 	}
-	if busy {
-		return nil, nil
-	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM assistant_conversations WHERE workspace_id = $1 "+
-		"AND (user_id = $2 OR expires_at <= $3)", workspaceID, userID, now); err != nil {
+	if renamed, err := result.RowsAffected(); err != nil || renamed != 1 {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO assistant_conversations (id, workspace_id, user_id, state_json, "+
-		"created_at, updated_at, expires_at) VALUES ($1, $2, $3, $4, $5, $5, $6)",
-		conversationID, workspaceID, userID, string(encoded), now, expiresAt); err != nil {
+	summary, err := scanSummary(tx.QueryRowContext(ctx, "SELECT "+summaryColumns+
+		" FROM assistant_conversations WHERE id = $1", conversationID))
+	if err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return &Conversation{ID: conversationID, WorkspaceID: workspaceID, UserID: userID, State: state,
-		ExpiresAt: expiresAt}, nil
+	return &summary, tx.Commit()
 }
 
-// Lease takes the conversation for one run until until; false when another run holds it.
+// Delete deletes one of the user's conversations for good (the active one too), unless a run holds it. It returns
+// SwitchNotFound when there is no such conversation for them, SwitchBusy while a run holds it.
+func (s *Store) Delete(ctx context.Context, conversationID, workspaceID, userID id.ID, now timestamp.Millis) (SwitchResult, error) {
+	tx, err := s.db.WorkspaceTransaction(ctx, workspaceID.String())
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var until sql.NullInt64
+	err = tx.QueryRowContext(ctx, "SELECT run_until FROM assistant_conversations WHERE id = $1 AND workspace_id = $2 "+
+		"AND user_id = $3 AND expires_at > $4", conversationID, workspaceID, userID, now).Scan(&until)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SwitchNotFound, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if until.Valid && until.Int64 > now.Int64() {
+		return SwitchBusy, nil
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM assistant_conversations WHERE id = $1", conversationID); err != nil {
+		return 0, err
+	}
+	return Switched, tx.Commit()
+}
+
+// Lease takes the conversation for one run until until; false when another run holds it or it is no longer the
+// user's active conversation.
 func (s *Store) Lease(ctx context.Context, c *Conversation, runID string, until int64, now timestamp.Millis) (bool, error) {
 	tx, err := s.db.WorkspaceTransaction(ctx, c.WorkspaceID.String())
 	if err != nil {
@@ -214,7 +584,7 @@ func (s *Store) Lease(ctx context.Context, c *Conversation, runID string, until 
 	}
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, "UPDATE assistant_conversations SET run_id = $1, run_until = $2, "+
-		"stop_run_id = NULL WHERE id = $3 AND (run_until IS NULL OR run_until <= $4)", runID, until, c.ID, now)
+		"stop_run_id = NULL WHERE id = $3 AND active = 1 AND (run_until IS NULL OR run_until <= $4)", runID, until, c.ID, now)
 	if err != nil {
 		return false, err
 	}
@@ -225,7 +595,8 @@ func (s *Store) Lease(ctx context.Context, c *Conversation, runID string, until 
 	return taken == 1, tx.Commit()
 }
 
-// Save saves the state (it slides the expiry); with release, it also ends the run's lease, else it renews the lease
+// Save saves the state (it slides the expiry, sets the title from the first message unless there is one, and the
+// message count); with release, it also ends the run's lease, else it renews the lease
 // until renewUntil (a run that is still saving is still alive). It returns false when this run no longer holds the
 // conversation, so nothing was saved.
 func (s *Store) Save(ctx context.Context, c *Conversation, state *ConversationState, runID string, release bool,
@@ -245,8 +616,10 @@ func (s *Store) Save(ctx context.Context, c *Conversation, state *ConversationSt
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, "UPDATE assistant_conversations SET state_json = $1, updated_at = $2, "+
 		"expires_at = $3, run_id = CASE WHEN CAST($4 AS BIGINT) = 1 THEN NULL ELSE run_id END, "+
-		"run_until = CASE WHEN CAST($4 AS BIGINT) = 1 THEN NULL ELSE CAST($7 AS BIGINT) END WHERE id = $5 AND run_id = $6",
-		string(encoded), now, now.Int64()+conversationTTL, releaseFlag, c.ID, runID, renewUntil)
+		"run_until = CASE WHEN CAST($4 AS BIGINT) = 1 THEN NULL ELSE CAST($7 AS BIGINT) END, "+
+		"title = COALESCE(title, $8), message_count = $9 WHERE id = $5 AND run_id = $6 AND active = 1",
+		string(encoded), now, now.Int64()+conversationTTL, releaseFlag, c.ID, runID, renewUntil,
+		titleArg(firstMessageTitle(state)), messageCount(state))
 	if err != nil {
 		return false, err
 	}
@@ -255,6 +628,13 @@ func (s *Store) Save(ctx context.Context, c *Conversation, state *ConversationSt
 		return false, err
 	}
 	return saved == 1, tx.Commit()
+}
+
+func titleArg(title *string) sql.NullString {
+	if title == nil {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: *title, Valid: true}
 }
 
 // RequestStop asks the run that holds the conversation to stop, on whichever server runs it (it polls

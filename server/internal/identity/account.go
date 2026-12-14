@@ -271,6 +271,8 @@ func (s *Store) DeleteAccount(ctx context.Context, userID id.ID, requestID strin
 		"DELETE FROM user_home_layouts WHERE user_id = $1",
 		"DELETE FROM notification_prefs WHERE user_id = $1",
 		"DELETE FROM user_notes WHERE author_id = $1 OR subject_id = $1",
+		// Ask AI conversations are private to their member (the account row stays, so nothing cascades)
+		"DELETE FROM assistant_conversations WHERE user_id = $1",
 		"DELETE FROM view_preferences WHERE user_id = $1",
 		"DELETE FROM page_favorites WHERE user_id = $1",
 		"DELETE FROM page_visits WHERE user_id = $1",

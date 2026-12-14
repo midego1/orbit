@@ -208,7 +208,13 @@ func (e *Engine) startMessage(state *ConversationState, text, page string) {
 		content = append(content, textBlock("<page-context>"+described+"</page-context>"))
 	}
 	content = append(content, textBlock(text))
-	state.Transcript = append(state.Transcript, userMessage(content))
+	// a user turn that is already last (the results of a stopped run, or of a chat switched away from) takes the
+	// message too, so user and assistant turns keep alternating
+	if last := len(state.Transcript) - 1; last >= 0 && state.Transcript[last].Role == RoleUser {
+		state.Transcript[last].Content = append(state.Transcript[last].Content, content...)
+	} else {
+		state.Transcript = append(state.Transcript, userMessage(content))
+	}
 	state.Display = append(state.Display, userDisplay(newMessageID("user"), text))
 	state.Turn = TurnState{}
 }
@@ -842,6 +848,28 @@ func clientView(value json.RawMessage) string {
 		compact["summary"] = fmt.Sprintf("%d results", len(v))
 	}
 	return jsonText(compact)
+}
+
+// retire closes a conversation the member switches away from (New chat, or continuing another one), and one left
+// alone longer than idleWindow: the approval that waits expires for good (its call and the calls queued after it are
+// answered as not done, so the transcript stays valid and the panel shows "Expired"), and every "Allow in this chat"
+// is withdrawn, so continuing the conversation later asks again for each change. It reports whether the state changed.
+func retire(state *ConversationState) bool {
+	changed := len(state.AllowedTools) > 0
+	state.AllowedTools = map[string]bool{}
+	if pending := state.Pending; pending != nil {
+		changed = true
+		state.Pending = nil
+		content := append(append([]Block{}, pending.Results...), toolResult(pending.ToolUseID, expiredText, false))
+		for _, block := range pending.Queue {
+			if block.Type == BlockToolUse {
+				content = append(content, toolResult(block.ID, notRunText, false))
+			}
+		}
+		state.Transcript = append(state.Transcript, userMessage(content))
+		state.Display = append(state.Display, toolDisplay(pending.ToolUseID, jsonText(map[string]any{"expired": true})))
+	}
+	return changed
 }
 
 // repair gives every tool_use of the last assistant message a result, so a stopped run never leaves the transcript

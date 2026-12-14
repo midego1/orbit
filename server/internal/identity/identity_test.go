@@ -258,19 +258,27 @@ func TestDeleteAccount(t *testing.T) {
 
 		member := passwordUser(t, database, "grace@example.com")
 		testdb.Member(t, database, workspace, member, "member")
+		if _, err := database.Pool().ExecContext(ctx, "INSERT INTO assistant_conversations (id, workspace_id, user_id, "+
+			"state_json, created_at, updated_at, expires_at, message_count, active) VALUES ($1, $2, $3, '{}', 1, 1, $4, 2, 1)",
+			id.New(), workspace, member, timestamp.Now().Int64()+60_000); err != nil {
+			t.Fatal(err)
+		}
 		b = &browser{t: t, router: router, bearer: testdb.Session(t, database, member)}
 		if status, body, _ := b.call("DELETE", "/api/v1/auth/me", `{"email":"grace@example.com","password":"password"}`); status != http.StatusNoContent {
 			t.Fatalf("delete: %d %v", status, body)
 		}
 		var name, email string
-		var sessions, memberships int64
+		var sessions, memberships, conversations int64
 		if err := database.Pool().QueryRowContext(ctx, "SELECT display_name, email, "+
-			"(SELECT COUNT(*) FROM sessions WHERE user_id = $1), (SELECT COUNT(*) FROM memberships WHERE user_id = $1) "+
-			"FROM users WHERE id = $1", member).Scan(&name, &email, &sessions, &memberships); err != nil {
+			"(SELECT COUNT(*) FROM sessions WHERE user_id = $1), (SELECT COUNT(*) FROM memberships WHERE user_id = $1), "+
+			"(SELECT COUNT(*) FROM assistant_conversations WHERE user_id = $1) FROM users WHERE id = $1", member).
+			Scan(&name, &email, &sessions, &memberships, &conversations); err != nil {
 			t.Fatal(err)
 		}
-		if name != DeletedUserName || email != "deleted-"+member.String()+"@deleted.invalid" || sessions != 0 || memberships != 0 {
-			t.Fatalf("after delete: %q %q sessions=%d memberships=%d", name, email, sessions, memberships)
+		if name != DeletedUserName || email != "deleted-"+member.String()+"@deleted.invalid" || sessions != 0 ||
+			memberships != 0 || conversations != 0 {
+			t.Fatalf("after delete: %q %q sessions=%d memberships=%d conversations=%d", name, email, sessions,
+				memberships, conversations)
 		}
 		if status, _, _ := b.call("GET", "/api/v1/auth/me", ""); status != http.StatusUnauthorized {
 			t.Fatalf("the deleted account's session works: %d", status)

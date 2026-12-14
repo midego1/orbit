@@ -376,11 +376,22 @@ export type AsanaImportWorkspace = {
 export type AssistantConversation = {
     id: string;
     /**
+     * The first message, cut short, or the member's own name for the chat; null before the first message
+     */
+    title: string | null;
+    /**
      * AG-UI messages; the one with the waiting approval carries it in metadata.custom.agui.interrupts
      */
     messages: Array<{
         [key: string]: unknown;
     }>;
+    message_count: number;
+    /**
+     * The member's open conversation (the others are history; only the open one runs)
+     */
+    active: boolean;
+    created_at: string;
+    updated_at: string;
     expires_at: string;
     busy: boolean;
 };
@@ -13947,6 +13958,34 @@ export type HomeLayoutSection = {
      */
     id: string;
     hidden: boolean;
+};
+
+export type AssistantConversationPage = {
+    conversations: Array<AssistantConversationSummary>;
+    /**
+     * Pass as before for the next page; null on the last page
+     */
+    next_cursor: string | null;
+};
+
+export type AssistantConversationRename = {
+    /**
+     * At most 120 characters
+     */
+    title: string;
+};
+
+export type AssistantConversationRenamed = {
+    conversation: AssistantConversationSummary;
+};
+
+export type AssistantConversationSummary = {
+    id: string;
+    title: string | null;
+    message_count: number;
+    active: boolean;
+    created_at: string;
+    updated_at: string;
 };
 
 export type PublicCreateExportData = {
@@ -37365,6 +37404,65 @@ export type GetAssistantConversationResponses = {
 
 export type GetAssistantConversationResponse = GetAssistantConversationResponses[keyof GetAssistantConversationResponses];
 
+export type ListAssistantConversationsData = {
+    body?: never;
+    headers?: {
+        /**
+         * Frontend contract identifier. Unsupported values return contract_mismatch; current value: orbit-api-v1.
+         */
+        'X-Orbit-Contract'?: string;
+    };
+    path: {
+        workspace_id: string;
+    };
+    query?: {
+        /**
+         * The next_cursor of the previous page
+         */
+        before?: string | null;
+        /**
+         * At most this many conversations (1–100, default 50)
+         */
+        limit?: number | null;
+    };
+    url: '/api/v1/workspaces/{workspace_id}/assistant/conversations';
+};
+
+export type ListAssistantConversationsErrors = {
+    /**
+     * invalid_cursor, invalid_proxy_headers, invalid_request
+     */
+    400: TaskProblem;
+    /**
+     * authentication_required
+     */
+    401: TaskProblem;
+    /**
+     * origin_forbidden
+     */
+    403: TaskProblem;
+    /**
+     * not_found
+     */
+    404: TaskProblem;
+    /**
+     * contract_mismatch
+     */
+    409: TaskProblem;
+    /**
+     * unavailable
+     */
+    503: TaskProblem;
+};
+
+export type ListAssistantConversationsError = ListAssistantConversationsErrors[keyof ListAssistantConversationsErrors];
+
+export type ListAssistantConversationsResponses = {
+    200: AssistantConversationPage;
+};
+
+export type ListAssistantConversationsResponse = ListAssistantConversationsResponses[keyof ListAssistantConversationsResponses];
+
 export type CreateAssistantConversationData = {
     body?: never;
     headers?: {
@@ -37414,6 +37512,214 @@ export type CreateAssistantConversationResponses = {
 };
 
 export type CreateAssistantConversationResponse = CreateAssistantConversationResponses[keyof CreateAssistantConversationResponses];
+
+export type DeleteAssistantConversationData = {
+    body?: never;
+    headers?: {
+        /**
+         * Frontend contract identifier. Unsupported values return contract_mismatch; current value: orbit-api-v1.
+         */
+        'X-Orbit-Contract'?: string;
+    };
+    path: {
+        workspace_id: string;
+        conversation_id: string;
+    };
+    query?: never;
+    url: '/api/v1/workspaces/{workspace_id}/assistant/conversations/{conversation_id}';
+};
+
+export type DeleteAssistantConversationErrors = {
+    /**
+     * invalid_proxy_headers, invalid_request
+     */
+    400: TaskProblem;
+    /**
+     * authentication_required
+     */
+    401: TaskProblem;
+    /**
+     * origin_forbidden
+     */
+    403: TaskProblem;
+    /**
+     * not_found
+     */
+    404: TaskProblem;
+    /**
+     * busy, contract_mismatch
+     */
+    409: TaskProblem;
+    /**
+     * unavailable
+     */
+    503: TaskProblem;
+};
+
+export type DeleteAssistantConversationError = DeleteAssistantConversationErrors[keyof DeleteAssistantConversationErrors];
+
+export type DeleteAssistantConversationResponses = {
+    204: void;
+};
+
+export type DeleteAssistantConversationResponse = DeleteAssistantConversationResponses[keyof DeleteAssistantConversationResponses];
+
+export type GetAssistantConversationByIdData = {
+    body?: never;
+    headers?: {
+        /**
+         * Frontend contract identifier. Unsupported values return contract_mismatch; current value: orbit-api-v1.
+         */
+        'X-Orbit-Contract'?: string;
+    };
+    path: {
+        workspace_id: string;
+        conversation_id: string;
+    };
+    query?: never;
+    url: '/api/v1/workspaces/{workspace_id}/assistant/conversations/{conversation_id}';
+};
+
+export type GetAssistantConversationByIdErrors = {
+    /**
+     * invalid_proxy_headers, invalid_request
+     */
+    400: TaskProblem;
+    /**
+     * authentication_required
+     */
+    401: TaskProblem;
+    /**
+     * origin_forbidden
+     */
+    403: TaskProblem;
+    /**
+     * not_found
+     */
+    404: TaskProblem;
+    /**
+     * contract_mismatch
+     */
+    409: TaskProblem;
+    /**
+     * unavailable
+     */
+    503: TaskProblem;
+};
+
+export type GetAssistantConversationByIdError = GetAssistantConversationByIdErrors[keyof GetAssistantConversationByIdErrors];
+
+export type GetAssistantConversationByIdResponses = {
+    200: AssistantConversationCreated;
+};
+
+export type GetAssistantConversationByIdResponse = GetAssistantConversationByIdResponses[keyof GetAssistantConversationByIdResponses];
+
+export type RenameAssistantConversationData = {
+    body: AssistantConversationRename;
+    headers?: {
+        /**
+         * Frontend contract identifier. Unsupported values return contract_mismatch; current value: orbit-api-v1.
+         */
+        'X-Orbit-Contract'?: string;
+    };
+    path: {
+        workspace_id: string;
+        conversation_id: string;
+    };
+    query?: never;
+    url: '/api/v1/workspaces/{workspace_id}/assistant/conversations/{conversation_id}';
+};
+
+export type RenameAssistantConversationErrors = {
+    /**
+     * invalid_proxy_headers, invalid_request
+     */
+    400: TaskProblem;
+    /**
+     * authentication_required
+     */
+    401: TaskProblem;
+    /**
+     * origin_forbidden
+     */
+    403: TaskProblem;
+    /**
+     * not_found
+     */
+    404: TaskProblem;
+    /**
+     * contract_mismatch
+     */
+    409: TaskProblem;
+    /**
+     * invalid_title
+     */
+    422: TaskProblem;
+    /**
+     * unavailable
+     */
+    503: TaskProblem;
+};
+
+export type RenameAssistantConversationError = RenameAssistantConversationErrors[keyof RenameAssistantConversationErrors];
+
+export type RenameAssistantConversationResponses = {
+    200: AssistantConversationRenamed;
+};
+
+export type RenameAssistantConversationResponse = RenameAssistantConversationResponses[keyof RenameAssistantConversationResponses];
+
+export type ContinueAssistantConversationData = {
+    body?: never;
+    headers?: {
+        /**
+         * Frontend contract identifier. Unsupported values return contract_mismatch; current value: orbit-api-v1.
+         */
+        'X-Orbit-Contract'?: string;
+    };
+    path: {
+        workspace_id: string;
+        conversation_id: string;
+    };
+    query?: never;
+    url: '/api/v1/workspaces/{workspace_id}/assistant/conversations/{conversation_id}/continue';
+};
+
+export type ContinueAssistantConversationErrors = {
+    /**
+     * invalid_proxy_headers, invalid_request
+     */
+    400: TaskProblem;
+    /**
+     * authentication_required
+     */
+    401: TaskProblem;
+    /**
+     * origin_forbidden
+     */
+    403: TaskProblem;
+    /**
+     * not_found
+     */
+    404: TaskProblem;
+    /**
+     * busy, contract_mismatch
+     */
+    409: TaskProblem;
+    /**
+     * unavailable
+     */
+    503: TaskProblem;
+};
+
+export type ContinueAssistantConversationError = ContinueAssistantConversationErrors[keyof ContinueAssistantConversationErrors];
+
+export type ContinueAssistantConversationResponses = {
+    200: AssistantConversationCreated;
+};
+
+export type ContinueAssistantConversationResponse = ContinueAssistantConversationResponses[keyof ContinueAssistantConversationResponses];
 
 export type StopAssistantRunData = {
     body?: never;

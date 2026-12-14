@@ -3,7 +3,10 @@ package assistant
 // Routes (session cookie; members of the workspace only, never guests):
 //
 //	GET    /api/v1/workspaces/{workspace_id}/assistant/conversation   the current conversation and setup state
-//	POST   /api/v1/workspaces/{workspace_id}/assistant/conversations  a new conversation
+//	GET    /api/v1/workspaces/{workspace_id}/assistant/conversations  the member's history (newest first, ?before=)
+//	POST   /api/v1/workspaces/{workspace_id}/assistant/conversations  a new conversation (the current one is archived)
+//	GET|PATCH|DELETE /api/v1/workspaces/{workspace_id}/assistant/conversations/{conversation_id}  open, rename, delete
+//	POST   /api/v1/workspaces/{workspace_id}/assistant/conversations/{conversation_id}/continue  make it the active one
 //	POST   /api/v1/workspaces/{workspace_id}/assistant/run            one AG-UI run (SSE)
 //	POST   /api/v1/workspaces/{workspace_id}/assistant/conversations/{conversation_id}/stop
 //	GET    /api/v1/workspaces/{workspace_id}/assistant/settings       (owners and admins, as the next three)
@@ -147,7 +150,12 @@ func (s *Service) provider(apiKey string, userID id.ID) Provider {
 func Register(r *httpx.Router, s *Service) {
 	const base = "/api/v1/workspaces/{workspace_id}/assistant"
 	r.Handle("GET "+base+"/conversation", s.currentConversation)
+	r.Handle("GET "+base+"/conversations", s.listConversations)
 	r.Handle("POST "+base+"/conversations", s.newConversation)
+	r.Handle("GET "+base+"/conversations/{conversation_id}", s.openConversation)
+	r.Handle("PATCH "+base+"/conversations/{conversation_id}", s.renameConversation)
+	r.Handle("DELETE "+base+"/conversations/{conversation_id}", s.deleteConversation)
+	r.Handle("POST "+base+"/conversations/{conversation_id}/continue", s.continueConversation)
 	r.Handle("POST "+base+"/conversations/{conversation_id}/stop", s.stop)
 	r.Handle("POST "+base+"/run", s.run)
 	r.Handle("GET "+base+"/settings", s.getSettings)
@@ -221,7 +229,8 @@ func (s *Service) resolveKey(workspaceID id.ID, settings *AISettings) keyState {
 	return keyState{word: "no_key"}
 }
 
-// conversationView is the AG-UI messages of a conversation, with the approval card that waits, if any.
+// conversationView is the AG-UI messages of a conversation, with the approval card that waits, if any (only the active
+// conversation can answer an approval: an archived one never shows its card).
 func conversationView(c *Conversation, now timestamp.Millis) map[string]any {
 	messages := make([]map[string]any, 0, len(c.State.Display))
 	for _, message := range c.State.Display {
@@ -231,7 +240,7 @@ func conversationView(c *Conversation, now timestamp.Millis) map[string]any {
 		}
 		messages = append(messages, copied)
 	}
-	if pending := c.State.Pending; pending != nil {
+	if pending := c.State.Pending; pending != nil && c.Active {
 		for i := len(messages) - 1; i >= 0; i-- {
 			if messages[i]["id"] == pending.MessageID {
 				messages[i]["metadata"] = map[string]any{"custom": map[string]any{"agui": map[string]any{
@@ -241,11 +250,180 @@ func conversationView(c *Conversation, now timestamp.Millis) map[string]any {
 		}
 	}
 	return map[string]any{
-		"id":         c.ID,
-		"messages":   messages,
-		"expires_at": timestamp.FromMillis(c.ExpiresAt),
-		"busy":       c.BusyUntil != nil && *c.BusyUntil > now.Int64(),
+		"id":            c.ID,
+		"title":         c.Title,
+		"messages":      messages,
+		"message_count": c.MessageCount,
+		"active":        c.Active,
+		"created_at":    timestamp.FromMillis(c.CreatedAt),
+		"updated_at":    timestamp.FromMillis(c.UpdatedAt),
+		"expires_at":    timestamp.FromMillis(c.ExpiresAt),
+		"busy":          c.BusyUntil != nil && *c.BusyUntil > now.Int64(),
 	}
+}
+
+// summaryView is a conversation as the history lists it.
+func summaryView(summary Summary) map[string]any {
+	return map[string]any{
+		"id":            summary.ID,
+		"title":         summary.Title,
+		"message_count": summary.MessageCount,
+		"active":        summary.Active,
+		"created_at":    timestamp.FromMillis(summary.CreatedAt),
+		"updated_at":    timestamp.FromMillis(summary.UpdatedAt),
+	}
+}
+
+const (
+	historyPage    = 50
+	maxHistoryPage = 100
+)
+
+func noConversation() *httpx.Error { return notFound("No such conversation.") }
+
+func stillWorking() *httpx.Error {
+	return httpx.NewError(http.StatusConflict, "busy", "Busy", "Ask AI is still working; stop it first.")
+}
+
+// listConversations is the member's own conversations in this workspace, newest use first. Nobody else's: not even a
+// workspace owner or admin can list, open, rename or delete another member's conversations.
+func (s *Service) listConversations(c *httpx.Ctx) error {
+	m, err := s.member(c)
+	if err != nil {
+		return err
+	}
+	var query struct {
+		Before *string `json:"before"`
+		Limit  *int64  `json:"limit"`
+	}
+	if err := c.DecodeQuery(&query); err != nil {
+		return err
+	}
+	var before *Cursor
+	if query.Before != nil && *query.Before != "" {
+		cursor, ok := ParseCursor(*query.Before)
+		if !ok {
+			return httpx.NewError(http.StatusBadRequest, "invalid_cursor", "Invalid cursor", "Bad cursor.")
+		}
+		before = &cursor
+	}
+	limit := int64(historyPage)
+	if query.Limit != nil {
+		limit = min(max(*query.Limit, 1), maxHistoryPage)
+	}
+	rows, err := s.store.List(c.Context(), m.workspaceID, m.userID, before, limit, timestamp.Now())
+	if err != nil {
+		return unavailable(err)
+	}
+	var next any
+	if int64(len(rows)) > limit {
+		rows = rows[:limit]
+		last := rows[len(rows)-1]
+		next = Cursor{UpdatedAt: last.UpdatedAt, ID: last.ID}.String()
+	}
+	views := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		views = append(views, summaryView(row))
+	}
+	return c.OK(map[string]any{"conversations": views, "next_cursor": next})
+}
+
+// openConversation is one of the member's conversations with its messages, as the panel showed them.
+func (s *Service) openConversation(c *httpx.Ctx) error {
+	m, err := s.member(c)
+	if err != nil {
+		return err
+	}
+	conversationID, err := httpx.ParseID(c.Path("conversation_id"), noConversation())
+	if err != nil {
+		return err
+	}
+	now := timestamp.Now()
+	found, err := s.store.Get(c.Context(), conversationID, m.workspaceID, m.userID, now)
+	if err != nil {
+		return unavailable(err)
+	}
+	if found == nil {
+		return noConversation()
+	}
+	return c.OK(map[string]any{"conversation": conversationView(found, now)})
+}
+
+func (s *Service) renameConversation(c *httpx.Ctx) error {
+	m, err := s.member(c)
+	if err != nil {
+		return err
+	}
+	conversationID, err := httpx.ParseID(c.Path("conversation_id"), noConversation())
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Title string `json:"title"`
+	}
+	if err := c.DecodeJSON(&body); err != nil {
+		return err
+	}
+	title, ok := CleanTitle(body.Title)
+	if !ok {
+		return httpx.NewError(http.StatusUnprocessableEntity, "invalid_title", "Invalid title",
+			fmt.Sprintf("Give the chat a name of at most %d characters.", maxTitleRunes))
+	}
+	renamed, err := s.store.Rename(c.Context(), conversationID, m.workspaceID, m.userID, title, timestamp.Now())
+	if err != nil {
+		return unavailable(err)
+	}
+	if renamed == nil {
+		return noConversation()
+	}
+	return c.OK(map[string]any{"conversation": summaryView(*renamed)})
+}
+
+func (s *Service) deleteConversation(c *httpx.Ctx) error {
+	m, err := s.member(c)
+	if err != nil {
+		return err
+	}
+	conversationID, err := httpx.ParseID(c.Path("conversation_id"), noConversation())
+	if err != nil {
+		return err
+	}
+	result, err := s.store.Delete(c.Context(), conversationID, m.workspaceID, m.userID, timestamp.Now())
+	if err != nil {
+		return unavailable(err)
+	}
+	switch result {
+	case SwitchBusy:
+		return stillWorking()
+	case SwitchNotFound:
+		return noConversation()
+	}
+	return c.NoContent()
+}
+
+// continueConversation makes an earlier conversation the active one again. The conversation that was active is
+// archived, and its waiting approval expires.
+func (s *Service) continueConversation(c *httpx.Ctx) error {
+	m, err := s.member(c)
+	if err != nil {
+		return err
+	}
+	conversationID, err := httpx.ParseID(c.Path("conversation_id"), noConversation())
+	if err != nil {
+		return err
+	}
+	now := timestamp.Now()
+	resumed, result, err := s.store.Resume(c.Context(), conversationID, m.workspaceID, m.userID, now)
+	if err != nil {
+		return unavailable(err)
+	}
+	switch result {
+	case SwitchBusy:
+		return stillWorking()
+	case SwitchNotFound:
+		return noConversation()
+	}
+	return c.OK(map[string]any{"conversation": conversationView(resumed, now)})
 }
 
 func modelOf(settings *AISettings) string {
@@ -296,7 +474,7 @@ func (s *Service) newConversation(c *httpx.Ctx) error {
 		return unavailable(err)
 	}
 	if created == nil {
-		return httpx.NewError(http.StatusConflict, "busy", "Busy", "Ask AI is still working; stop it first.")
+		return stillWorking()
 	}
 	return c.OK(map[string]any{"conversation": conversationView(created, now)})
 }
@@ -492,14 +670,16 @@ func (s *Service) run(c *httpx.Ctx) error {
 	}
 	ctx := c.Context()
 	now := timestamp.Now()
+	// only the member's active conversation runs (an archived one must be continued first)
 	var current *Conversation
 	if conversationID, err := id.Parse(in.ThreadID); err == nil {
-		if current, err = s.store.Get(ctx, conversationID, m.workspaceID, m.userID, now); err != nil {
+		if current, err = s.store.GetActive(ctx, conversationID, m.workspaceID, m.userID, now); err != nil {
 			return unavailable(err)
 		}
 	}
 	if current == nil {
-		return notice(c, in.ThreadID, in.RunID, "", "This conversation has ended. Start a new chat.", "conversation_gone")
+		return notice(c, in.ThreadID, in.RunID, "", "This conversation has ended (another chat is open now). Start a "+
+			"new chat, or continue it from the history.", "conversation_gone")
 	}
 	input, refusal := parseInput(&in)
 	if refusal != "" {
@@ -544,7 +724,7 @@ func (s *Service) run(c *httpx.Ctx) error {
 		}
 	}
 	// the state as the previous run saved it
-	fresh, err := s.store.Get(ctx, current.ID, m.workspaceID, m.userID, timestamp.Now())
+	fresh, err := s.store.GetActive(ctx, current.ID, m.workspaceID, m.userID, timestamp.Now())
 	if err != nil || fresh == nil {
 		release(&current.State)
 		return unavailable(err)
@@ -553,6 +733,11 @@ func (s *Service) run(c *httpx.Ctx) error {
 	state := current.State
 	if state.Nonce == "" {
 		state.Nonce = newNonce()
+	}
+	// A chat left alone longer than the panel keeps it open (a tab left open) starts afresh, as a continued one does:
+	// what waited for approval expires and "Allow in this chat" ends.
+	if now.Int64()-current.UpdatedAt > idleWindow {
+		retire(&state)
 	}
 	var workspaceName string
 	_ = s.db.Pool().QueryRowContext(ctx, "SELECT name FROM workspaces WHERE id = $1", m.workspaceID).Scan(&workspaceName)
@@ -630,8 +815,9 @@ func (s *Service) run(c *httpx.Ctx) error {
 	return nil
 }
 
-// PurgeConversations deletes the conversations that expired, those of users who left their workspace, and token usage
-// rows older than 31 days (the assistant.purge job runs it every hour). It returns how many conversations it deleted.
+// PurgeConversations deletes the conversations past their 30 days after the last use, those of users who left their
+// workspace, and token usage rows older than 31 days (the assistant.purge job runs it every hour). It returns how many
+// conversations it deleted.
 func (s *Service) PurgeConversations(ctx context.Context) (int64, error) {
 	now := timestamp.Now()
 	deleted, err := s.store.PurgeExpired(ctx, now)

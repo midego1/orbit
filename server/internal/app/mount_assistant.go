@@ -18,7 +18,7 @@ func init() {
 			m.Config.Environment == config.EnvironmentDevelopment)
 		service := assistant.NewService(m.DB, m.Auth, tools, options)
 		assistant.Register(m.Router, service)
-		// assistant.purge deletes expired conversations (their transcripts hold workspace content), a batch per
+		// assistant.purge deletes conversations past their 30 days (their transcripts hold workspace content), a batch per
 		// transaction; a lock timeout or any other error is retried on the next run.
 		return m.Job(maintenanceKind(assistantPurge), func(ctx context.Context, _ jobs.JobContext) error {
 			if _, err := service.PurgeConversations(ctx); err != nil {
