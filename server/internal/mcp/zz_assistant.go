@@ -35,3 +35,40 @@ func (t *Tools) CallAssistant(ctx context.Context, principal *apitokens.Principa
 	}
 	return t.calls.executeAs(ctx, []*apitokens.Principal{principal}, name, args, tokenapi.AssistantRequestID)
 }
+
+// TaskCount is how many tasks of one project have one status.
+type TaskCount struct {
+	ProjectID string `json:"project_id"`
+	StatusID  string `json:"status_id"`
+	Count     int64  `json:"count"`
+}
+
+// CountAssistantTasks counts the tasks that a list_tasks call with args matches over all its pages, per project and
+// status: Ask AI's exact totals. It is not an MCP tool: the same arguments and checks as list_tasks (the cursor and
+// limit are ignored).
+func (t *Tools) CountAssistantTasks(ctx context.Context, principal *apitokens.Principal,
+	args map[string]json.RawMessage) ([]TaskCount, error) {
+	api, err := t.calls.api.Authorize(ctx, principal, *requiredScope("list_tasks"), tokenapi.AssistantRequestID)
+	if err != nil {
+		return nil, err
+	}
+	filter := map[string]json.RawMessage{}
+	for key, value := range args {
+		if key != "cursor" && key != "limit" {
+			filter[key] = value
+		}
+	}
+	query, err := listTasksQuery(ctx, api, filter)
+	if err != nil {
+		return nil, err
+	}
+	counts, err := api.TaskCounts(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TaskCount, len(counts))
+	for i, count := range counts {
+		out[i] = TaskCount{ProjectID: count.ProjectID.String(), StatusID: count.StatusID.String(), Count: count.Count}
+	}
+	return out, nil
+}

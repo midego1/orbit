@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { appPath, describeStep, fallbackRisk, notOpened, pageTargets, parseToolResult, resultLine, stepOutcome } from './toolSteps'
+import { appPath, CLEARED, describeStep, fallbackRisk, notOpened, pageTargets, parseToolResult, resultLine, stepOutcome } from './toolSteps'
 
 describe('fallbackRisk', () => {
   test('reads, changes and always-asked changes are told apart', () => {
@@ -18,8 +18,8 @@ describe('describeStep', () => {
     expect(view.subject).toBe('Write the launch post')
     expect(view.risk).toBe('write')
     expect(view.fields).toEqual([
-      { label: 'Title', value: 'Write the launch post' },
-      { label: 'Priority', value: 'high' },
+      { key: 'title', label: 'Title', value: 'Write the launch post' },
+      { key: 'priority', label: 'Priority', value: 'high' },
     ])
   })
 
@@ -35,6 +35,21 @@ describe('describeStep', () => {
     expect(describeStep('get_me', undefined).fields).toEqual([])
   })
 
+  test('a write call keeps each sent null or empty text: it clears the field', () => {
+    const view = describeStep('update_task', { task_id: 't1', title: 'Ship2', parent_task_id: null, recurrence: null, description: '', expected_version: null }, undefined, 'dangerous')
+    expect(view.fields).toEqual([
+      { key: 'task_id', label: 'Task id', value: 't1' },
+      { key: 'title', label: 'Title', value: 'Ship2' },
+      { key: 'parent_task_id', label: 'Parent task', value: CLEARED },
+      { key: 'recurrence', label: 'Recurrence', value: CLEARED },
+      { key: 'description', label: 'Description', value: CLEARED },
+    ])
+    expect(view.details).toEqual([{ key: 'expected_version', label: 'Expected version', value: CLEARED }])
+    // other write tools too, by their risk; a new item has nothing to clear
+    expect(describeStep('update_doc', { doc_id: 'd1', parent_id: null }).fields.at(-1)).toEqual({ key: 'parent_id', label: 'Parent id', value: CLEARED })
+    expect(describeStep('create_task', { title: 'x', due_at: null }).fields.at(-1)).toEqual({ key: 'due_at', label: 'Due', value: 'None' })
+  })
+
   test('ids become the names the user knows', () => {
     const names = new Map([
       ['p-1', 'Website'],
@@ -42,16 +57,16 @@ describe('describeStep', () => {
     ])
     const view = describeStep('create_task', { project_id: 'p-1', status_id: 's-1', title: 'x' }, names)
     expect(view.fields).toEqual([
-      { label: 'Project', value: 'Website' },
-      { label: 'Status', value: 'Todo' },
-      { label: 'Title', value: 'x' },
+      { key: 'project_id', label: 'Project', value: 'Website' },
+      { key: 'status_id', label: 'Status', value: 'Todo' },
+      { key: 'title', label: 'Title', value: 'x' },
     ])
   })
 
   test('bookkeeping and unnamed ids go under Details; what changes stays on the card', () => {
     const done = '0193a1b2-0000-7000-8000-000000000001'
     const view = describeStep('update_task', { task_id: '0193a1b2-0000-7000-8000-00000000abcd', expected_version: 5766222935801406, status_id: done }, new Map([[done, 'Done']]))
-    expect(view.fields).toEqual([{ label: 'Status', value: 'Done' }])
+    expect(view.fields).toEqual([{ key: 'status_id', label: 'Status', value: 'Done' }])
     expect(view.details.map((field) => field.label)).toEqual(['Task id', 'Expected version'])
     expect(view.details.find((field) => field.label === 'Expected version')?.value).toBe('5766222935801406')
   })
@@ -74,6 +89,12 @@ describe('appPath', () => {
     expect(appPath('https://example.com/x')).toBeNull()
     expect(appPath('//example.com/x')).toBeNull()
     expect(appPath('javascript:alert(1)')).toBeNull()
+    // the URL parser reads these as https://evil.example/
+    expect(appPath('/\\evil.example')).toBeNull()
+    expect(appPath('/\t/evil.example')).toBeNull()
+    expect(appPath('/\n/evil.example')).toBeNull()
+    expect(appPath('/tasks/\u0000x')).toBeNull()
+    expect(appPath('/tasks/\u0085x')).toBeNull()
     expect(appPath(undefined)).toBeNull()
   })
 })

@@ -4,7 +4,8 @@
 
 export type StepRisk = 'read' | 'write' | 'dangerous'
 
-export type StepField = { label: string; value: string }
+/** One argument of a call (key is the argument's name), or a target the server named (no key). */
+export type StepField = { label: string; value: string; key?: string }
 
 export type StepView = {
   title: string
@@ -96,6 +97,13 @@ const FIELD_NAMES: Record<string, string> = {
   label_ids: 'Labels',
   priority: 'Priority',
   due_at: 'Due',
+  due_start_at: 'Start',
+  parent_task_id: 'Parent task',
+  duplicate_of_id: 'Duplicate of',
+  milestone_id: 'Milestone',
+  cycle_id: 'Cycle',
+  estimate: 'Estimate',
+  recurrence: 'Recurrence',
   path: 'Page',
 }
 
@@ -141,30 +149,55 @@ function asText(value: unknown): string {
   return JSON.stringify(value, null, 2)
 }
 
-/** `names` maps project and status ids to their names, so the card says "Project: Website" and not an id. */
+/** What a write call's sent `null` or empty text does: it clears the field (a parent detached, a repeat stopped). */
+export const CLEARED = 'None (cleared)'
+
+/** `names` maps project and status ids to their names, so the card says "Project: Website" and not an id. A read call
+    leaves out empty arguments; a write call shows each sent `null` or empty text: CLEARED, as it clears the field ("None" for a new item). */
 export function describeStep(tool: string, args: unknown, names?: ReadonlyMap<string, string>, serverRisk?: unknown): StepView {
   const record = args !== null && typeof args === 'object' && !Array.isArray(args) ? (args as Record<string, unknown>) : {}
   const resolve = (value: unknown): unknown =>
     typeof value === 'string' ? (names?.get(value) ?? value) : Array.isArray(value) ? value.map(resolve) : value
+  const risk: StepRisk = serverRisk === 'write' || serverRisk === 'dangerous' || serverRisk === 'read' ? serverRisk : fallbackRisk(tool)
   const fields: StepField[] = []
   const details: StepField[] = []
   for (const [key, raw] of Object.entries(record)) {
-    if (raw === undefined || raw === null || raw === '') continue
-    const value = resolve(raw)
-    const field = { label: FIELD_NAMES[key] ?? sentence(key), value: asText(value) }
+    if (raw === undefined) continue
+    const empty = raw === null || raw === ''
+    if (empty && risk === 'read') continue
+    const value = empty ? (tool.startsWith('create_') ? 'None' : CLEARED) : resolve(raw)
+    const field = { key, label: FIELD_NAMES[key] ?? sentence(key), value: asText(value) }
     if (BOOKKEEPING.has(key) || isMachineId(value)) details.push(field)
     else fields.push(field)
   }
   const subject = ['title', 'name', 'query', 'path'].map((key) => record[key]).find((value): value is string => typeof value === 'string') ?? ''
-  const risk: StepRisk = serverRisk === 'write' || serverRisk === 'dangerous' || serverRisk === 'read' ? serverRisk : fallbackRisk(tool)
   return { title: STEP_TITLES[tool] ?? sentence(tool), subject, risk, fields, details }
+}
+
+/** A backslash or a control character: the URL parser can read a path with one as another site (`/\evil.test`,
+    `/<tab>/evil.test`). */
+function hasUnsafeCharacter(url: string): boolean {
+  for (const char of url) {
+    const code = char.charCodeAt(0)
+    if (char === '\\' || code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true
+  }
+  return false
 }
 
 /** An in-app path for a step's link: a path, or a full link to this same origin. Anything else gives no link. */
 export function appPath(url: unknown): string | null {
-  if (typeof url !== 'string' || url === '') return null
-  if (url.startsWith('/')) return url.startsWith('//') ? null : url
+  if (typeof url !== 'string' || url === '' || hasUnsafeCharacter(url)) return null
   const origin = globalThis.location?.origin
+  if (url.startsWith('/')) {
+    if (url.startsWith('//')) return null
+    if (!origin) return url
+    // a path stays on this origin when the URL parser reads it so too
+    try {
+      return new URL(url, origin).origin === origin ? url : null
+    } catch {
+      return null
+    }
+  }
   if (!origin) return null
   try {
     const parsed = new URL(url)

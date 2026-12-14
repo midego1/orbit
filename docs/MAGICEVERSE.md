@@ -159,7 +159,7 @@ The workflows assume these settings of `midego1/orbit`. They are not in the repo
 ## Ask AI configuration
 
 This build has Ask AI's server, its API (AG-UI run endpoint), **Settings → AI** (web and mobile) and the chat panel on
-the web (`Ctrl+J`, ported from the older Rust branch). The mobile app has no chat panel yet (`docs/assistant.md`).
+the web (`Ctrl+/`, ported from the older Rust branch). The mobile app has no chat panel yet (`docs/assistant.md`).
 
 Ask AI speaks the **Anthropic Messages API** only; there is no OpenAI-compatible mode. On this build it runs through
 our LiteLLM, as an Anthropic-compatible gateway: `ORBIT_AI_ANTHROPIC_BASE_URL` points at LiteLLM's Anthropic route,
@@ -180,7 +180,7 @@ Environment (all optional; see `docs/assistant.md` and `docs/operations.md`):
 | `ORBIT_AI_MAX_DAILY_TOKENS` | The daily token cap of a workspace on the server-wide key (default 2000000). |
 | `ORBIT_AI_ANTHROPIC_BASE_URL` | The gateway (our LiteLLM): `https`, no user info, query or fragment; a trailing `/v1` is dropped. |
 | `ORBIT_AI_GATEWAY_HEADERS` | Fixed `x-` headers for LiteLLM, as `name=value,name=value` (at most 10). |
-| `ORBIT_AI_GATEWAY_USER_HEADER` | An `x-` header with an HMAC-SHA256 of the member's id (keyed from the app key), for usage per member in LiteLLM. |
+| `ORBIT_AI_GATEWAY_USER_HEADER` | An `x-` header with an HMAC-SHA256 of the member's id (keyed from the app key; rotating that key changes every value), for usage per member in LiteLLM. |
 | `ORBIT_DEV_AI_ANTHROPIC_BASE_URL` | Development only (`ORBIT_ENV=development`, loopback `http`): a stand-in model. |
 
 Without a server-wide key, a workspace owner or admin saves the workspace's key (behind the gateway: its LiteLLM

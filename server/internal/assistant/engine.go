@@ -148,6 +148,8 @@ type Engine struct {
 
 	// deadline is the end of this run's time (Limits.RunTime from its start).
 	deadline time.Time
+	// names are the names the cards show, looked up once per run.
+	names *cardNames
 }
 
 const (
@@ -163,6 +165,7 @@ func newMessageID(prefix string) string { return prefix + "-" + id.New().String(
 // Run runs the input on state. ctx ends on Stop or when the browser goes away.
 func (e *Engine) Run(ctx context.Context, state *ConversationState, input Input) Outcome {
 	state.normalize()
+	e.names = newCardNames()
 	keep := context.WithoutCancel(ctx)
 	e.Out.runStarted(e.ThreadID, e.RunID)
 	deadline := time.Now().Add(e.Limits.RunTime)
@@ -273,15 +276,15 @@ func (e *Engine) modelLoop(ctx context.Context, state *ConversationState, deadli
 		if state.Turn.ModelTurns >= e.Limits.MaxModelTurns {
 			e.say(state, fmt.Sprintf("I stopped here: one message may take at most %d steps. Tell me to continue if "+
 				"you want me to go on.", e.Limits.MaxModelTurns))
-			return e.finish()
+			return e.finish(state)
 		}
 		if !time.Now().Before(deadline) {
 			e.say(state, timeLimitText)
-			return e.finish()
+			return e.finish(state)
 		}
 		if refusal := gateRefusal(e.Hooks.TakeRequest(keep)); refusal != "" {
 			e.say(state, refusal)
-			return e.finish()
+			return e.finish(state)
 		}
 		state.Turn.ModelTurns++
 		applying := state.Applying
@@ -294,7 +297,7 @@ func (e *Engine) modelLoop(ctx context.Context, state *ConversationState, deadli
 			Usage{InputTokens: estimatedInput, OutputTokens: request.MaxTokens})
 		if refusal := gateRefusal(gate); refusal != "" {
 			e.say(state, refusal)
-			return e.finish()
+			return e.finish(state)
 		}
 		messageID := newMessageID("msg")
 		state.Display = append(state.Display, assistantDisplay(messageID))
@@ -332,7 +335,7 @@ func (e *Engine) modelLoop(ctx context.Context, state *ConversationState, deadli
 				slog.Warn("assistant model request failed", "error", failure.Error())
 				e.say(state, providerErrorText(failure, e.Model))
 			}
-			return e.finish()
+			return e.finish(state)
 		}
 		if turn.Stop == StopRefusal {
 			// The partial answer is dropped from the transcript, as the API advises.
@@ -342,7 +345,7 @@ func (e *Engine) modelLoop(ctx context.Context, state *ConversationState, deadli
 			}
 			e.say(state, fmt.Sprintf("The model's safety system declined this request (category: %s). Try rephrasing it.",
 				category))
-			return e.finish()
+			return e.finish(state)
 		}
 		toolUses := []Block{}
 		texts := []string{}
@@ -366,7 +369,8 @@ func (e *Engine) modelLoop(ctx context.Context, state *ConversationState, deadli
 				state.Transcript = append(state.Transcript, userMessage([]Block{textBlock(honestyNudge)}))
 				continue
 			}
-			return e.finish()
+			e.summarize(state, messageID)
+			return e.finish(state)
 		}
 		outcome, results := e.runTools(ctx, state, messageID, toolUses, nil, turn.Stop == StopMaxTokens)
 		switch outcome {
@@ -493,17 +497,24 @@ func (e *Engine) pause(ctx context.Context, state *ConversationState, messageID 
 	interruptID := "approve:" + block.ID
 	// what the change acts on, named as the member sees it: the card shows these first
 	targets := []Target{}
+	lookup, cancel := context.WithTimeout(ctx, targetsTimeout)
 	if e.Targets != nil {
-		lookup, cancel := context.WithTimeout(ctx, targetsTimeout)
 		targets = e.Targets(lookup, block.Name, block.Input)
-		cancel()
 	}
+	// what the change does, from the server's own reading of the item now (kept with the interrupt, so a reload
+	// shows the same card)
+	preview := e.approvalPreview(lookup, block.Name, block.Input)
+	cancel()
 	if ctx.Err() != nil {
 		return toolsCancelled
 	}
+	metadata := map[string]any{"tool": block.Name, "risk": risk,
+		"allowForConversation": risk == RiskWrite && !e.Registry.freeText(block.Name), "targets": targets}
+	if preview != nil {
+		metadata["preview"] = preview
+	}
 	interrupt := approvalInterrupt(interruptID, block.ID, approvalMessage(block.Name, block.Input, targets),
-		timestamp.FromMillis(expiresAt).String(), map[string]any{"tool": block.Name, "risk": risk,
-			"allowForConversation": risk == RiskWrite && !e.Registry.freeText(block.Name), "targets": targets})
+		timestamp.FromMillis(expiresAt).String(), metadata)
 	state.Pending = &Pending{InterruptID: interruptID, ToolUseID: block.ID, Name: block.Name, Input: block.Input,
 		Risk: risk, ExpiresAt: expiresAt, MessageID: messageID, Interrupt: interrupt,
 		Queue: append([]Block{}, queue...), Results: append([]Block{}, results...)}
@@ -584,12 +595,25 @@ func (e *Engine) runRead(ctx context.Context, state *ConversationState, messageI
 	case err != nil:
 		return callError(wrapUntrusted(nonce, name, err.Error()))
 	}
+	// the server's card of this result, built from the result itself
+	var card map[string]any
+	decoded, decodeErr := decodeAny(value)
+	if decodeErr == nil {
+		cardCtx, cancelCard := context.WithTimeout(ctx, targetsTimeout)
+		card = e.readCard(cardCtx, name, input, decoded)
+		cancelCard()
+	}
+	result := success(nonce, name, value)
+	if object, ok := decoded.(map[string]any); ok && name == "list_tasks" && object["totals"] != nil {
+		// the counts first and whole tasks after them, so a long list never cuts the counts off
+		result = withNote(successText(nonce, name, listModelText(object, modelResultLimit), value), totalsNote)
+	}
 	if def := e.Registry.get(name); def != nil && def.Label.Shows {
 		if link, ok := pageURL(def.Label.Page, name, input, value, e.WorkspaceID); ok {
-			return withNote(success(nonce, name, value), e.navigate(state, messageID, link))
+			result = withNote(result, e.navigate(state, messageID, link))
 		}
 	}
-	return success(nonce, name, value)
+	return withCard(result, card)
 }
 
 // runChange runs an approved (or allowed) change. After a change the user approved on a card the page follows to
@@ -617,12 +641,20 @@ func (e *Engine) runChange(ctx context.Context, state *ConversationState, messag
 	}
 	state.Turn.Wrote = true
 	e.Hooks.AuditChange(keep, name, "applied")
-	if def := e.Registry.get(name); carded && def != nil {
-		if link, ok := pageURL(def.Label.Page, name, input, value, e.WorkspaceID); ok {
-			return withNote(success(state.Nonce, name, value), e.navigate(state, messageID, link))
-		}
+	decoded, _ := decodeAny(value)
+	cardCtx, cancelCard := context.WithTimeout(ctx, targetsTimeout)
+	card := e.changeCard(cardCtx, name, decoded)
+	cancelCard()
+	link, linked := "", false
+	if def := e.Registry.get(name); def != nil {
+		link, linked = pageURL(def.Label.Page, name, input, value, e.WorkspaceID)
 	}
-	return success(state.Nonce, name, value)
+	state.Turn.Changes = append(state.Turn.Changes, changeEntry(name, input, decoded, card, link))
+	result := success(state.Nonce, name, value)
+	if carded && linked {
+		result = withNote(result, e.navigate(state, messageID, link))
+	}
+	return withCard(result, card)
 }
 
 func (e *Engine) announce(state *ConversationState, messageID, callID, name string, args json.RawMessage) {
@@ -665,7 +697,28 @@ func (e *Engine) say(state *ConversationState, text string) {
 	state.Display = append(state.Display, message)
 }
 
-func (e *Engine) finish() Outcome {
+// summarize ends a message that made changes with their summary card: one line and link per change. It goes in
+// messageID, or in a message of its own when the run stops early (a step or time limit, an error).
+func (e *Engine) summarize(state *ConversationState, messageID string) {
+	if len(state.Turn.Changes) == 0 {
+		return
+	}
+	changes := state.Turn.Changes
+	state.Turn.Changes = nil
+	if messageID == "" {
+		messageID = newMessageID("msg")
+		state.Display = append(state.Display, assistantDisplay(messageID))
+	}
+	callID := newMessageID("summary")
+	e.announce(state, messageID, callID, summaryTool, json.RawMessage("{}"))
+	content := jsonText(map[string]any{"card": summaryCard(changes)})
+	e.Out.toolResult(callID, content)
+	state.Display = append(state.Display, toolDisplay(callID, content))
+}
+
+// finish ends the run; changes made in this message and not summed up yet get their summary first.
+func (e *Engine) finish(state *ConversationState) Outcome {
+	e.summarize(state, "")
 	e.Out.runFinished(e.ThreadID, e.RunID, nil)
 	return OutcomeFinished
 }
@@ -738,6 +791,11 @@ func success(nonce, name string, value json.RawMessage) callResult {
 	if len(value) == 0 {
 		text = "null"
 	}
+	return successText(nonce, name, text, value)
+}
+
+// successText is a result whose model text is text (cut at the limit), and whose panel view is value.
+func successText(nonce, name, text string, value json.RawMessage) callResult {
 	if len(text) > modelResultLimit {
 		cut := modelResultLimit
 		for cut > 0 && !utf8Start(text[cut]) {

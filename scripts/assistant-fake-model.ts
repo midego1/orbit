@@ -9,7 +9,13 @@
 // - "create a task <title>": list_projects, then list_task_statuses, then create_task (which waits for approval),
 //   then a confirmation, or "I did not create it" after a decline;
 // - "open docs": open_page /docs;  "show projects": list_projects;  "rename project to X": list_projects, then
-//   update_project (a structured change, which allow_in_chat may cover); anything else: an echo.
+//   update_project (a structured change, which allow_in_chat may cover);
+// - "tasks" / "open tasks": list_tasks, then an answer that quotes the totals Orbit worked out and names a few task
+//   keys (chips);  "show GEN-1": get_task;  "list docs": list_docs;
+// - "move GEN-2 to In Progress": get_task, list_task_statuses, then update_task (an approval with before → after);
+//   "… with estimate 5" adds an argument the preview has no line for, which the card keeps visible; "… and detach it"
+//   also sends parent_task_id and recurrence as null (fields it clears, which the card shows as cleared);
+//   anything else: an echo.
 
 const port = Number(process.argv[2] ?? 18_960)
 
@@ -60,6 +66,14 @@ function firstId(value: unknown): string | undefined {
   return (list?.[0] as { id?: string } | undefined)?.id
 }
 
+/** The content of the last result of a call to tool in the conversation. */
+function lastResult(messages: Message[], tool: string): unknown {
+  const blocks = messages.flatMap((m) => (typeof m.content === 'string' ? [] : m.content))
+  const ids = new Set(blocks.filter((b) => b.type === 'tool_use' && b.name === tool).map((b) => b.id))
+  const result = blocks.filter((b) => b.type === 'tool_result' && ids.has(b.tool_use_id)).pop()
+  return result ? unwrap(result.content ?? '') : null
+}
+
 function answer(messages: Message[]): Response {
   const userTexts = messages.filter((m) => m.role === 'user').flatMap((m) => (typeof m.content === 'string' ? [m.content] : m.content.filter((b) => b.type === 'text').map((b) => b.text ?? '')))
   const asked = userTexts.filter((text) => !text.startsWith('<page-context>') && !text.startsWith('(Automatic check')).pop() ?? ''
@@ -85,7 +99,7 @@ function answer(messages: Message[]): Response {
       const project = firstId(unwrap(content))
       return project ? call('list_task_statuses', { project_id: project }) : say('You have no project yet.')
     }
-    if (name === 'list_task_statuses') {
+    if (name === 'list_task_statuses' && /create a task/i.test(asked)) {
       const projects = messages.flatMap((m) => (typeof m.content === 'string' ? [] : m.content)).filter((b) => b.type === 'tool_use' && b.name === 'list_task_statuses')
       const project = (projects[projects.length - 1]?.input as { project_id?: string })?.project_id
       const status = firstId(unwrap(content))
@@ -95,6 +109,40 @@ function answer(messages: Message[]): Response {
       const task = unwrap(content) as { identifier?: string } | null
       return say(`Created ${task?.identifier ?? 'the task'}.`)
     }
+    const move = asked.match(/^move ([A-Z][A-Z0-9_]*-\d+) to (.+?)(?: with estimate (\d+))?( and detach it)?$/i)
+    if (move && name === 'get_task') {
+      const task = unwrap(content) as { project_id?: string } | null
+      return task?.project_id ? call('list_task_statuses', { project_id: task.project_id }) : say('I could not find that task.')
+    }
+    if (move && name === 'list_task_statuses') {
+      const task = lastResult(messages, 'get_task') as { id: string; version: number }
+      const statuses = (unwrap(content) as { items?: { id: string; name: string }[] } | null)?.items ?? []
+      const status = statuses.find((item) => item.name.toLowerCase() === move[2].trim().toLowerCase())
+      const estimate = move[3] ? { estimate: Number(move[3]) } : {}
+      const detach = move[4] ? { parent_task_id: null, recurrence: null } : {}
+      return status ? call('update_task', { task_id: task.id, expected_version: task.version, status_id: status.id, ...estimate, ...detach }, `I'll move ${move[1].toUpperCase()} to ${status.name}. It needs your approval.`) : say(`There is no status ${move[2]}.`)
+    }
+    if (name === 'update_task') {
+      const task = unwrap(content) as { identifier?: string } | null
+      return say(`Moved ${task?.identifier ?? 'the task'}.`)
+    }
+    if (name === 'list_tasks') {
+      const listed = unwrap(content) as {
+        items?: { identifier?: string }[]
+        totals?: { tasks: number; open: number | null; done: number | null; by_project?: Record<string, number>; complete?: boolean }
+      } | null
+      const totals = listed?.totals
+      if (!totals) return say('I could not count them.')
+      const projects = Object.entries(totals.by_project ?? {}).map(([project, n]) => `- ${project}: ${n}`).join('\n')
+      const keys = (listed?.items ?? []).map((item) => item.identifier).filter(Boolean).slice(0, 3)
+      const page = totals.complete === false ? ' (listed tasks only)' : ''
+      return say(`You have **${totals.tasks} tasks**${page}: ${totals.open} open and ${totals.done} done.\n\n${projects}\n\nStart with ${keys.join(', ')}. Keys I did not look up, such as ZZZ-99, stay plain text, and so does \`${keys[0] ?? 'GEN-1'}\` in code.`)
+    }
+    if (name === 'get_task') {
+      const task = unwrap(content) as { identifier?: string; title?: string } | null
+      return say(`${task?.identifier ?? 'That task'} is "${task?.title ?? ''}".`)
+    }
+    if (name === 'list_docs') return say('Those are your docs.')
     // repeats what Orbit told it: with Follow along off the page was not opened
     if (name === 'open_page') return say(/Not opened: Follow along is off/.test(content) ? 'Follow along is off, so I did not open it: use the go there link.' : 'Here are your docs.')
     if (name === 'list_projects') return say('Those are your projects.')
@@ -103,6 +151,10 @@ function answer(messages: Message[]): Response {
   if (/rename (the )?project to/i.test(asked)) return call('list_projects', {})
   if (/create a task/i.test(asked)) return call('list_projects', {}, 'Let me look at your projects first.')
   if (/open (my )?docs/i.test(asked)) return call('open_page', { path: '/docs' })
+  if (/list (my )?docs/i.test(asked)) return call('list_docs', {}, 'Let me look at your docs.')
+  const task = asked.match(/^(?:show|move) ([A-Z][A-Z0-9_]*-\d+)/i)
+  if (task) return call('get_task', { task_id: task[1].toUpperCase() })
+  if (/\btasks\b/i.test(asked)) return call('list_tasks', { limit: 100 }, 'Let me look up your tasks.')
   if (/projects/i.test(asked)) return call('list_projects', {})
   return say(`You said: ${asked}`)
 }
