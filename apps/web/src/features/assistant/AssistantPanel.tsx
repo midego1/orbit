@@ -558,6 +558,9 @@ function Fields({ fields, className }: { fields: StepField[]; className?: string
   )
 }
 
+/** Arguments that change nothing on their own (the version a change applies to, the workspace). */
+const QUIET_ARGUMENTS = new Set(['expected_version', 'workspace_id'])
+
 function ApprovalCard({ view, preview, targets, allowable, onDecide }: {
   view: StepView
   preview: ApprovalPreview | null
@@ -565,9 +568,13 @@ function ApprovalCard({ view, preview, targets, allowable, onDecide }: {
   allowable: boolean
   onDecide: (approved: boolean, forChat?: boolean) => void
 }) {
-  // with a preview (the server's reading of the task, before → after), the full arguments stay under Details; without
-  // one, what the change acts on (named by the server) comes first
-  const fields = preview ? [] : [...targets, ...view.fields]
+  // Without a preview, what the change acts on (named by the server) comes first. With one (the server's reading of the
+  // task, before → after), only the arguments it shows in full fold under Details: every other argument stays on the
+  // card, and a change preview without a line shows its targets too, so no change ever looks like nothing.
+  const covered = new Set(['task_id', ...(preview?.covered ?? [])])
+  const uncovered = [...view.fields, ...view.details].filter((field) => !field.key || !(covered.has(field.key) || QUIET_ARGUMENTS.has(field.key)))
+  const noLines = preview?.kind === 'change' && preview.changes.length === 0
+  const fields = preview ? (noLines ? [...targets, ...uncovered] : uncovered) : [...targets, ...view.fields]
   const details = preview ? [...targets, ...view.fields, ...view.details] : view.details
   const dangerous = view.risk === 'dangerous'
   return (

@@ -130,6 +130,10 @@ func TestAnApprovedCreateShowsItsPreviewThenItsCardAndASummary(t *testing.T) {
 		fmt.Sprint(task["project"]) != "map[key:LCH name:Launch]" || task["priority"] != "urgent" {
 		t.Fatalf("preview %v", preview)
 	}
+	// an unknown member is not shown by name, so the client keeps the argument visible
+	if fmt.Sprint(preview["covered"]) != "[title status_id project_id priority]" {
+		t.Fatalf("covered %v", preview["covered"])
+	}
 	expect(t, h.answer(true, false), OutcomeFinished)
 	if card := h.cardOf("c1"); card["key"] != "LCH-1" || card["kind"] != "task" {
 		t.Fatalf("change card %v", card)
@@ -177,9 +181,63 @@ func TestAnUpdatePreviewShowsEachChangedFieldBeforeAndAfter(t *testing.T) {
 	if strings.Join(got, "|") != want {
 		t.Fatalf("changes %q", strings.Join(got, "|"))
 	}
+	if fmt.Sprint(preview["covered"]) != "[task_id expected_version status_id title priority assignee_ids due_at]" {
+		t.Fatalf("covered %v", preview["covered"])
+	}
 	expect(t, h.answer(false, false), OutcomeFinished)
 	if h.summary() != nil {
 		t.Fatal("a declined change is not in a summary")
+	}
+}
+
+// previewOf pauses on one update_task of the current task with arguments and returns its preview.
+func previewOf(t *testing.T, current, arguments string) (changes string, covered string) {
+	t.Helper()
+	h := cardHarness(t, use(call("c1", "update_task", arguments)), say("ok"))
+	h.tools.results["get_task"] = current
+	expect(t, h.ask("change it"), OutcomePaused)
+	preview := h.state.Pending.Interrupt["metadata"].(map[string]any)["preview"].(map[string]any)
+	lines := []string{}
+	for _, item := range preview["changes"].([]any) {
+		change := item.(map[string]any)
+		lines = append(lines, fmt.Sprintf("%s: %s → %s", change["field"], change["before"], change["after"]))
+	}
+	return strings.Join(lines, "|"), fmt.Sprint(preview["covered"])
+}
+
+// The preview never hides a change: an argument it does not show exactly is left uncovered, so the card shows it.
+func TestAnUpdatePreviewLeavesWhatItCannotShowVisible(t *testing.T) {
+	const task = `{"id":"t1","project_id":"p1","number":1,"identifier":"LCH-1","title":"Ship","status_id":"s1",` +
+		`"priority":"low","assignee_ids":["u1"],"due_at":"2026-12-01T00:00:00.000Z","description":"%s"}`
+	long := strings.Repeat("a", 250)
+	for _, test := range []struct {
+		name, current, arguments, changes, covered string
+	}{
+		{"a move to another project", fmt.Sprintf(task, ""), `{"task_id":"t1","project_id":"p2"}`, "",
+			"[task_id expected_version]"},
+		{"labels, a duplicate and an estimate", fmt.Sprintf(task, ""),
+			`{"task_id":"t1","label_ids":["l1"],"duplicate_of_id":"t9","estimate":8}`, "", "[task_id expected_version]"},
+		{"a description changed after its first 200 characters", fmt.Sprintf(task, long),
+			`{"task_id":"t1","description":"` + long + ` CHANGED TAIL"}`,
+			"Description: " + long[:199] + "… → " + long[:199] + "… (changed after the first 200 characters)",
+			"[task_id expected_version description]"},
+		{"the same description", fmt.Sprintf(task, long), `{"task_id":"t1","description":"` + long + `"}`, "",
+			"[task_id expected_version description]"},
+		{"a title changed in a character the card drops", fmt.Sprintf(task, ""), `{"task_id":"t1","title":"Ship‮"}`,
+			"Title: Ship → Ship (changed in characters not shown)", "[task_id expected_version title]"},
+		{"an unknown status and member", fmt.Sprintf(task, ""), `{"task_id":"t1","status_id":"s9","assignee_ids":["u9"]}`,
+			"", "[task_id expected_version]"},
+		{"a due time within a day", fmt.Sprintf(task, ""), `{"task_id":"t1","due_at":"2026-12-01T15:00:00Z"}`, "",
+			"[task_id expected_version]"},
+		{"assignees in another order", strings.Replace(fmt.Sprintf(task, ""), `["u1"]`, `["u1","u2"]`, 1),
+			`{"task_id":"t1","assignee_ids":["u2","u1"]}`, "", "[task_id expected_version]"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			changes, covered := previewOf(t, test.current, test.arguments)
+			if changes != test.changes || covered != test.covered {
+				t.Fatalf("changes %q covered %s", changes, covered)
+			}
+		})
 	}
 }
 
@@ -321,10 +379,44 @@ func TestTaskCountsMatchPagingThroughTheList(t *testing.T) {
 		trashed := create(1, "Gone", open[1], "")
 		must("delete_task", fmt.Sprintf(`{"task_id":%q,"expected_version":%d}`, trashed["id"], int64(trashed["version"].(float64))))
 
+		// a private project of the owner that the member is not in: the member's counts leave it out
+		ownerTools := &sessionTools{tools: f.service.tools, principal: func(ctx context.Context) (*apitokens.Principal, error) {
+			return f.service.principal(ctx, f.workspaceID, id.New(), f.ownerID)
+		}}
+		ownerMust := func(name, args string) map[string]any {
+			t.Helper()
+			value, err := ownerTools.Call(context.Background(), name, json.RawMessage(args))
+			if err != nil {
+				t.Fatalf("%s %s: %v", name, args, err)
+			}
+			return objectOf(value)
+		}
+		hidden := ownerMust("create_project", `{"name":"Secret","key":"SEC"}`)["id"].(string)
+		hiddenStatus := ownerMust("list_task_statuses", `{"project_id":"`+hidden+`"}`)["items"].([]any)[0].(map[string]any)["id"].(string)
+		for i := range 3 {
+			ownerMust("create_task", fmt.Sprintf(`{"project_id":%q,"status_id":%q,"title":"Ship secret %d"}`, hidden,
+				hiddenStatus, i))
+		}
+		if _, err := f.database.Pool().ExecContext(context.Background(), "UPDATE projects SET private = 1 WHERE id = $1",
+			hidden); err != nil {
+			t.Fatal(err)
+		}
+		if n := f.count("SELECT COUNT(*) FROM project_members WHERE project_id = $1 AND user_id = $2", hidden,
+			f.memberID); n != 0 {
+			t.Fatal("the member is not in the private project")
+		}
+		if got := counted(t, ownerTools, map[string]any{}); got != 11 {
+			t.Fatalf("the owner counts every project: %d", got)
+		}
+		if _, err := tools.Lookup(context.Background(), countTasksLookup,
+			json.RawMessage(`{"project_id":"`+hidden+`"}`)); err == nil {
+			t.Fatal("a project the member cannot see is not counted")
+		}
+
 		for _, args := range []map[string]any{{}, {"project_id": projects[0]}, {"query": "Ship 1"},
-			{"parent_task_id": parent}} {
+			{"query": "secret"}, {"parent_task_id": parent}} {
 			listed := pageThrough(t, tools, maps(args))
-			if got := counted(t, tools, maps(args)); got != listed || listed == 0 {
+			if got := counted(t, tools, maps(args)); got != listed || (listed == 0) != (args["query"] == "secret") {
 				t.Fatalf("%v: counted %d, paged %d", args, got, listed)
 			}
 		}

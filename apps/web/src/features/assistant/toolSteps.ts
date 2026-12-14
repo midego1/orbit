@@ -4,7 +4,8 @@
 
 export type StepRisk = 'read' | 'write' | 'dangerous'
 
-export type StepField = { label: string; value: string }
+/** One argument of a call (key is the argument's name), or a target the server named (no key). */
+export type StepField = { label: string; value: string; key?: string }
 
 export type StepView = {
   title: string
@@ -151,7 +152,7 @@ export function describeStep(tool: string, args: unknown, names?: ReadonlyMap<st
   for (const [key, raw] of Object.entries(record)) {
     if (raw === undefined || raw === null || raw === '') continue
     const value = resolve(raw)
-    const field = { label: FIELD_NAMES[key] ?? sentence(key), value: asText(value) }
+    const field = { key, label: FIELD_NAMES[key] ?? sentence(key), value: asText(value) }
     if (BOOKKEEPING.has(key) || isMachineId(value)) details.push(field)
     else fields.push(field)
   }

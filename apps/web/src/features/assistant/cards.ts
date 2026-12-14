@@ -39,7 +39,9 @@ export type SummaryCardData = { kind: 'summary'; changes: Change[] }
 export type CardData = TaskCardData | TasksCardData | DocsCardData | ProjectsCardData | SummaryCardData
 
 export type FieldChange = { field: string; before: string; after: string }
-export type ApprovalPreview = { kind: 'change'; task: TaskCardData; changes: FieldChange[] } | { kind: 'create'; task: TaskCardData }
+/** The server's preview of a waiting change. `covered` names the arguments it shows in full: only those fold under
+ * Details, every other argument stays visible on the card. */
+export type ApprovalPreview = { kind: 'change'; task: TaskCardData; changes: FieldChange[]; covered: string[] } | { kind: 'create'; task: TaskCardData; covered: string[] }
 
 /** The step the server adds at the end of a message that made changes; it carries the summary card only. */
 export const SUMMARY_TOOL = 'orbit_summary'
@@ -208,9 +210,10 @@ export function readCard(result: unknown, tool: string | undefined): CardData | 
 export function readPreview(value: unknown): ApprovalPreview | null {
   const raw = record(value)
   if (!raw) return null
+  const covered = list(raw.covered).filter((name): name is string => typeof name === 'string' && /^[a-z_]{1,40}$/.test(name))
   if (raw.kind === 'create') {
     const preview = task(raw.task, false)
-    return preview ? { kind: 'create', task: { ...preview, href: null, key: null } } : null
+    return preview ? { kind: 'create', task: { ...preview, href: null, key: null }, covered } : null
   }
   if (raw.kind === 'change') {
     const current = task(raw.task, false)
@@ -219,7 +222,7 @@ export function readPreview(value: unknown): ApprovalPreview | null {
       .map(record)
       .flatMap((entry) => (entry ? [{ field: str(entry.field, 40), before: str(entry.before), after: str(entry.after) }] : []))
       .filter((entry) => entry.field)
-    return { kind: 'change', task: current, changes }
+    return { kind: 'change', task: current, changes, covered }
   }
   return null
 }

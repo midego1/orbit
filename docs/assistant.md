@@ -24,10 +24,13 @@ endpoint described below.
 - Results show as cards, built by the server from the tool's own result (`server/internal/assistant/cards.go`), never
   from the model's text: a task (key, title, status, priority, assignees, due date; the card links to the task), a
   task list (exact counts, rows grouped by project or status, five rows until `Show all`), docs and projects. An
-  approval of `update_task` shows the task as it is now, read by the server when it asks, with each changed field as
-  before → after (the old value struck through); `create_task` shows the new task as a card. A message that made
-  changes ends with "N changes applied" and a link per change. Every text in a card is plain text; every link is an
-  in-app path built from an id and checked again in the panel.
+  approval of `update_task` shows the task as it was when the server asked, with each changed field as before → after
+  (the old value struck through); `create_task` shows the new task as a card. Every argument the preview does not
+  show in full (a move to another project, labels, an estimate, an unknown status) stays visible on the card, and a
+  change without a before → after line shows its arguments as before. The change carries the task's version
+  (`expected_version`): if the task changed in the meantime, it fails instead of overwriting the newer values. A
+  message that made changes ends with "N changes applied" and a link per change. Every text in a card is plain text;
+  every link is an in-app path built from an id and checked again in the panel.
 - A task key in an answer (`GEN-1`) is a link with the task's title and status on hover, but only when a card of this
   conversation named that task; other keys, and keys in code, stay text.
 - `Follow along` (on by default, saved per browser): a page step moves the page there, unless you are typing in a
@@ -138,8 +141,11 @@ step named `orbit_summary` whose result is `{"card": {"kind": "summary", "change
     in `registry.go`); a test makes every string argument of every change tool be classified;
   - an allowed change whose text holds a link, an image or a diagram: it asks again.
 - For `update_task` and `create_task`, `metadata.preview` is the server's reading of the task: `{"kind": "change",
-  "task": <task card>, "changes": [{"field", "before", "after"}]}` (only the fields that change) or `{"kind":
-  "create", "task": <task card>}`. It is kept with the interrupt, so a reload shows the same preview.
+  "task": <task card>, "changes": [{"field", "before", "after"}], "covered": [...]}` (only the fields that change) or
+  `{"kind": "create", "task": <task card>, "covered": [...]}`. `covered` names the arguments the preview shows in
+  full; the panel folds only those under Details. An argument is covered when it changes nothing or has its own line;
+  title and description compare the full text, so a change past what the card shows still gets a line ("changed
+  after the first 200 characters"). It is kept with the interrupt, so a reload shows the same preview.
 - After a change that ran without an approval, no `navigate` follows for the rest of that message.
 - Delete, trash, purge and mail tools are not available, and nothing sends anything outside the workspace.
 - The image tools (`read_task_attachment`, `read_doc_file`) are not available: Ask AI passes only structured tool

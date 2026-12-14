@@ -88,6 +88,10 @@ test('an approval preview is read from the server metadata only in its known sha
   // a task that does not exist yet has no key and no link, whatever the metadata says
   expect(create?.task.href).toBeNull()
   expect(create?.task.key).toBeNull()
+  // covered keeps argument names only
+  const covered = readPreview({ kind: 'change', task: task('t7', 'LCH-7'), changes: [], covered: ['task_id', 'priority', 'Bad Name', 3, '<b>'] })
+  expect(covered?.covered).toEqual(['task_id', 'priority'])
+  expect(readPreview({ kind: 'create', task: task('x', 'LCH-9') })?.covered).toEqual([])
   expect(readPreview({ kind: 'delete' })).toBeNull()
   expect(readPreview('nope')).toBeNull()
 })
