@@ -12,6 +12,7 @@ import * as chat from '../../data/chat-api'
 import { fullDate, timeOfDay } from '../../data/format'
 import type { ConversationRecord } from '../../data/orbit'
 import { useChatWrite, useMessages } from '../../hooks/chat'
+import { useItemVisit } from '../../hooks/search'
 import { useIsGuest, useOrbit } from '../../orbit-context'
 import { useChatStates, useConversations, useMembers, usePeople } from '../../queries'
 import { useTheme } from '../../theme'
@@ -25,6 +26,7 @@ import { useShownPresence } from '../../components/chat/Pane'
 export default function ConversationScreen() {
   const { id, message: around } = useLocalSearchParams<{ id: string; message?: string }>()
   const { client, workspaceId, user } = useOrbit()
+  useItemVisit('conversation', id)
   const queryClient = useQueryClient()
   const { colors } = useTheme()
   const shown = useShownPresence()
@@ -52,7 +54,9 @@ export default function ConversationScreen() {
   const cursor = readPausedAt !== null ? lastReadId : opened.current?.cursor
   // the first unread message is older than the loaded window: a "New" line at its top would be wrong
   const unreadBeforeWindow = typeof cursor === 'string' && messages.hasPreviousPage && loaded.length > 0 && loaded[0]!.id > cursor
-  const { sheet, handlers } = useMessageSheet({ inThread: false, composer, loaded, onMarkedUnread: () => setReadPausedAt(loaded.at(-1)?.id ?? '') })
+  const member = conversation?.member_ids.includes(user.id) ?? false
+  const canWrite = member && conversation?.archived === false
+  const { sheet, handlers } = useMessageSheet({ inThread: false, composer: canWrite ? composer : null, loaded, onMarkedUnread: () => setReadPausedAt(loaded.at(-1)?.id ?? '') })
   const rows: ListRow[] = useMemo(
     () => [
       ...composer.pending
@@ -79,7 +83,6 @@ export default function ConversationScreen() {
   const name = conversation ? conversationTitle(conversation, people, user.id) : ''
   const dmPeer = conversation?.kind === 'dm' ? (conversation.member_ids.find((member) => member !== user.id) ?? user.id) : null
   const placeholder = conversation ? `Message ${conversation.kind === 'dm' ? name : `#${name}`}` : 'Message'
-  const member = conversation?.member_ids.includes(user.id) ?? false
   const back = () => (router.canGoBack() ? router.back() : router.navigate('/chat'))
 
   return (

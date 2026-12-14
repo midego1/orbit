@@ -16,7 +16,7 @@ import { useConversations, usePeople } from '../../queries'
 import { type IconName, Spinner, Text } from '../../ui'
 import type { ComposerState, PendingMessage } from './Composer'
 import { Emoji, EmojiPicker } from './EmojiPicker'
-import { type MessageHandlers, MessageItem } from './Message'
+import { type MessageHandlers, MessageItem, MessageMedia, Sticker } from './Message'
 import { PersonSheet, ReportSheet } from './Safety'
 import { ActionSheet, type SheetItem } from './Sheet'
 
@@ -73,6 +73,9 @@ const ACTION_LOOK: Record<MessageAction, { label: string; icon: IconName; destru
   delete: { label: 'Delete', icon: 'trash', destructive: true },
 }
 
+// iOS drops a focus that happens while the action sheet's Modal is still on screen.
+const AFTER_SHEET = Platform.OS === 'web' ? 0 : 350
+
 /**
  * The long-press sheet of a message and the reaction picker: quick reactions first, then the web's actions. Reactions
  * show at once and roll back when the server refuses them.
@@ -126,7 +129,7 @@ export function useMessageSheet({ inThread, composer, loaded, onMarkedUnread }: 
   const runAction = (action: MessageAction, message: MessageRecord) => {
     switch (action) {
       case 'reply':
-        return composer?.reply(message)
+        return composer?.reply(message, AFTER_SHEET)
       case 'thread':
         return router.push(`/chat/thread/${message.thread_root_id ?? message.id}`)
       case 'copy':
@@ -143,7 +146,7 @@ export function useMessageSheet({ inThread, composer, loaded, onMarkedUnread }: 
       case 'unblock':
         return void setBlocked({ id: message.author_id, name: words.nameOf(message.author_id) }, action === 'block')
       case 'edit':
-        return composer?.edit(message)
+        return composer?.edit(message, AFTER_SHEET)
       case 'delete':
         return void remove(message)
     }
@@ -188,6 +191,7 @@ export function useMessageSheet({ inThread, composer, loaded, onMarkedUnread }: 
       if (message.kind === 'message') setSelected(message)
     },
     onReact: react,
+    onSwipeReply: composer ? (message) => composer.reply(message) : undefined,
     onAddReaction: setPicking,
     threadUnread: (rootId) => followed.data?.some((thread) => thread.root.id === rootId && thread.state.following && thread.state.unread_replies > 0) ?? false,
     onOpenThread: inThread ? undefined : (message) => router.push(`/chat/thread/${message.id}`),
@@ -304,6 +308,8 @@ function PendingRow({ pending, text }: { pending: PendingMessage; text: (body: s
     <View className="pr-3 pl-12.5 py-0.5 opacity-50">
       {pending.body ? <Text className="text-[14px] leading-[21px]">{text(pending.body)}</Text> : null}
       {pending.files > 0 ? <Text className="text-[12px] text-muted-foreground">Sending {pending.files === 1 ? '1 file' : `${pending.files} files`}…</Text> : null}
+      {pending.sticker ? <Sticker url={pending.sticker.url} name={pending.sticker.name} /> : null}
+      {pending.media ? <MessageMedia media={pending.media} /> : null}
     </View>
   )
 }

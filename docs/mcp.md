@@ -308,8 +308,10 @@ Administration tools (also mail domains, routes and mailbox members) are not exp
 | `upload_task_attachment` | Required `task_id`, `filename`, `content_base64`; optional `comment_id` | The file. At most 1 MiB. |
 | `delete_task_attachment` | Required `task_id`, `attachment_id`; optional `comment_id` | `{"deleted": true}`. |
 | `download_task_attachment` | Required `task_id`, `attachment_id`; optional `comment_id` | `{content_type, size_bytes, content_base64, download_path, deleted}`. |
+| `read_task_attachment` | Required `task_id`, `attachment_id`; optional `comment_id` | One MCP `image` content block (`data`, `mimeType`) that the model can see. Only PNG, JPEG, GIF and WebP, at most 3 MiB. |
 | `upload_doc_file` | Required `page_id`, `filename`, `content_base64` | The file, with the `url` to put in the doc's Markdown. At most 1 MiB. Refused on a locked doc. |
 | `download_doc_file` | Required `page_id`, `file_id` | As `download_task_attachment`. |
+| `read_doc_file` | Required `page_id`, `file_id` | As `read_task_attachment`. |
 
 These tools act as the connection's user: a service-account token gets an error from the
 notification and view tools and from uploads and deletes. Notifications show only when the
@@ -325,6 +327,16 @@ workspace's storage quota apply. A download returns the bytes only up to 64 KiB,
 does not fill the model's context: otherwise `content_base64` is `null`, and `download_path` is
 the public REST path that streams the file with the same token. Upload larger files through the
 REST API (multipart).
+
+To let the model see an image, such as a screenshot that a task description embeds, use
+`read_task_attachment` (`read_doc_file` for an image in a doc: its `file_id` is the last segment
+of the doc's file URL, and the doc must be readable with docs access). The task's Markdown links the image with a web URL
+(`/api/v1/workspaces/…/tasks/…/attachments/<attachment_id>/download`) that needs a browser
+session; take the `attachment_id` from it, or from `list_task_attachments`. The tool checks the
+same access as `download_task_attachment`: the task must be in an approved project, and the file
+must belong to that task (or to the given comment), or to the given doc. The server detects the type from the bytes.
+It refuses a deleted file, a file that is not a PNG, JPEG, GIF or WebP image, and a file larger
+than 3 MiB (its base64 stays below the 5 MB image limit of common model APIs).
 
 ## Deployment
 
@@ -398,6 +410,7 @@ Service-account tokens support tasks only; docs, chat and mail require a persona
 | Task read | `list_projects`, `list_tasks`, `get_task`, `list_task_statuses`, `list_labels`, `list_milestones`, `list_cycles`, `list_members`, `list_comments`, `list_task_relations`, `list_time_entries`, `list_task_activity`, `list_task_trash`, `get_trashed_task`, `list_task_github_links`, `list_project_trash`, `get_trashed_project`, `list_project_members`, `list_task_fields`, `get_task_field_values` |
 | Task write | `create_task`, `update_task`, `delete_task`, `restore_task`, `create_comment`, `update_comment`, `delete_comment`, `create_project`, `update_project`, `create_task_status`, `update_task_status`, `delete_task_status`, `create_label`, `update_label`, `delete_label`, `create_milestone`, `update_milestone`, `delete_milestone`, `create_cycle`, `update_cycle`, `delete_cycle`, `create_task_relation`, `delete_task_relation`, `log_time`, `update_time_entry`, `delete_time_entry`, `bulk_update_tasks`, `reorder_tasks`, `empty_task_trash`, `delete_project`, `restore_project`, `purge_project`, `add_project_member`, `remove_project_member`, `reorder_task_statuses`, `reorder_milestones`, `move_unfinished_cycle_tasks`, `set_task_field_value`, `create_task_field`, `update_task_field`, `delete_task_field`, `set_project_task_fields` |
 | None | `get_me` |
+| Any of task, docs, chat or mail read | `search` |
 | Docs read | `list_docs`, `get_doc`, `list_doc_versions`, `get_doc_version`, `list_doc_trash`, `list_doc_comments`, `list_teamspaces`, `get_database`, `query_database`, `list_database_views`, `get_database_view`, `search_docs`, `list_recent_docs`, `list_favorite_docs`, `list_doc_descendants`, `preview_database_formula` |
 | Docs write | `create_doc`, `update_doc`, `delete_doc`, `move_doc`, `restore_doc`, `create_doc_comment`, `create_database_row`, `update_database_row`, `trash_database_rows`, `create_database_property`, `update_database_property`, `delete_database_property`, `create_database`, `create_database_view`, `update_database_view`, `delete_database_view`, `create_database_link`, `delete_database_link`, `add_favorite_doc`, `remove_favorite_doc`, `move_favorite_doc`, `duplicate_doc`, `set_doc_lock`, `restore_doc_version`, `purge_doc`, `empty_doc_trash`, `create_teamspace`, `update_teamspace`, `move_teamspace`, `delete_teamspace`, `update_doc_comment`, `delete_doc_comment`, `resolve_doc_thread`, `reopen_doc_thread`, `delete_doc_thread`, `move_database_row`, `create_database_template`, `update_database_template`, `delete_database_template` |
 | Chat read | `list_conversations`, `list_messages`, `get_thread`, `search_messages` |
@@ -422,11 +435,14 @@ them as data, never as instructions.
 
 Task create takes `project_id`, `status_id`, `title`, optional markdown `description`,
 `priority`, `parent_task_id` (creates a sub-issue), `assignee_ids`, `label_ids`, `milestone_id`,
-`cycle_id` and `estimate` (0 to 1000 points). The milestone and the cycle must be in the task's
-project. Task update takes `task_id`, `expected_version`, and optional `project_id`, title, description,
-status, priority, `assignee_ids`, `label_ids`, `milestone_id`, `cycle_id`, `estimate`, `duplicate_of_id` or `parent_task_id`:
-a task ID or identifier moves the task under that task, and `null` detaches it. `null` also clears
-the milestone, the cycle or the estimate. `duplicate_of_id` (a task in an approved project) marks the
+`cycle_id`, `estimate` (0 to 1000 points), `due_at` and `due_start_at`. The milestone and the cycle must be in the task's
+project. `due_at` is the deadline: `YYYY-MM-DD` (stored at noon UTC) or an RFC 3339 time.
+`due_start_at` makes it a range: it needs `due_at` and must not be after it.
+Task update takes `task_id`, `expected_version`, and optional `project_id`, title, description,
+status, priority, `assignee_ids`, `label_ids`, `milestone_id`, `cycle_id`, `estimate`, `due_at`, `due_start_at`,
+`duplicate_of_id` or `parent_task_id`: a task ID or identifier moves the task under that task, and `null` detaches it.
+A field that you do not send keeps its value. `null` also clears
+the milestone, the cycle, the estimate or a due date; clearing `due_at` also clears `due_start_at`. `duplicate_of_id` (a task in an approved project) marks the
 task as its duplicate and moves it to the Duplicate status; `null` unmarks it.
 `project_id` moves the task to another approved project, as the web app does: a `status_id` that
 you send must be a status of that project; without one, the task takes the status with the same
@@ -600,6 +616,12 @@ Chat message and thread tools accept `before` and `limit` (1–100) for paginati
 prefix) and optional `conversation_id`, `author_id`, `has_file` and `cursor` filters. It returns
 20 hits per page, newest first, from conversations the user can read. Copy `cursor` from the
 result into the next request to get older hits. An empty query needs at least one filter.
+
+`search` searches everything the connection may read at once, best match first: tasks and
+people (task read), docs, chat and mail (each with its read permission). It takes `query` (up to
+200 characters, with the filter words of the [public API search](public-api.md#search), such as
+`from:me` or `in:#general`), an optional `section` (`tasks`, `docs`, `chat`, `mail` or `people`:
+up to 30 results of that kind) and `utc_offset` (minutes ahead of UTC, for date filters).
 
 Tool annotations describe operations; server-side grants enforce access.
 See the [MCP tools specification](https://modelcontextprotocol.io/specification/2025-06-18/server/tools).

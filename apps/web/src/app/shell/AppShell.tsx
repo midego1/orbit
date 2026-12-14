@@ -20,6 +20,7 @@ import { useUnreadFavicon } from '@/lib/favicon'
 import { chatEnabled } from './productNavigation'
 import { Outlet, useLocation } from 'react-router'
 import { SidebarLeft as PanelLeft } from 'reicon-react'
+import { decideStartPage } from '@/features/home/startPage'
 import { cn } from 'cn'
 import { SideSheet, SideSheetContent } from '@/components/common/SideSheet'
 import { ErrorBoundary } from '@/components/common/ErrorBoundary'
@@ -45,6 +46,7 @@ import { MenuSurfaceContext } from '@/components/ui/menuSurface'
 import { useSidebarMenuSurface } from './sidebarMenu'
 import { drawerHostsPageList, hostsPageList, SidebarSlotContext } from './sidebarSlot'
 import { PullOverlay } from '@/features/pulls/PullOverlay'
+import { useBillingEnabled } from '@/features/workspaces/billing'
 
 const desktopQuery = '(min-width: 900px)'
 const subscribeDesktop = (onChange: () => void) => {
@@ -78,6 +80,8 @@ function Shell() {
   const live = useWorkspaceEvents(workspace.id)
   const { total: chatBadge, unread: chatUnread } = useChatBadges()
   const mailEnabled = useMailEnabled()
+  // Orbit Cloud: Mail is still in beta there
+  const mailBeta = useBillingEnabled()
   const mailBadge = useMailInboxUnread()
   // The tab icon gets a dot while chat, mail or the Inbox has something unread. A guest has only chat.
   const inboxUnread = useHasUnreadNotifications(workspace.id, !guest).data === true
@@ -97,6 +101,10 @@ function Shell() {
   // Collapsed or on a phone, the page keeps its list beside the content.
   const desktop = useSyncExternalStore(subscribeDesktop, isDesktop)
   const { pathname, search } = useLocation()
+  // Orbit opened on another page than Home: it stays there, and Home no longer sends it to the start page
+  useEffect(() => {
+    if (pathname !== '/') decideStartPage()
+  }, [pathname])
   // Any move to another page closes the mobile drawer: sidebar links, the account menu (Appearance…), Back and the rest
   const [drawerPage, setDrawerPage] = useState(pathname + search)
   if (drawerPage !== pathname + search) {
@@ -191,7 +199,7 @@ function Shell() {
             {/* a guest has no Activity page */}
             {guest ? null : <ActivityBell unread={inboxUnread} />}
           </div>
-          <SidebarNav collapsed={sidebarCollapsed} chatBadge={chatBadge} chatUnread={chatUnread} mailBadge={mailBadge} mailEnabled={mailEnabled} isRoot={isRoot} pageListRef={hostsList ? setPageListSlot : undefined} />
+          <SidebarNav collapsed={sidebarCollapsed} chatBadge={chatBadge} chatUnread={chatUnread} mailBadge={mailBadge} mailEnabled={mailEnabled} mailBeta={mailBeta} isRoot={isRoot} pageListRef={hostsList ? setPageListSlot : undefined} />
           <div
             className={cn(
               'flex shrink-0 items-center justify-between gap-1 py-2',
@@ -235,13 +243,13 @@ function Shell() {
           style={sidebarTheme.style}
         >
           <MenuSurfaceContext value={menuSurface}>
-            <SidebarNav backShowsMenu onNavigate={() => setDrawerOpen(false)} pageListRef={drawerHostsList ? setDrawerListSlot : undefined} chatBadge={chatBadge} chatUnread={chatUnread} mailBadge={mailBadge} mailEnabled={mailEnabled} isRoot={isRoot} />
+            <SidebarNav backShowsMenu onNavigate={() => setDrawerOpen(false)} pageListRef={drawerHostsList ? setDrawerListSlot : undefined} chatBadge={chatBadge} chatUnread={chatUnread} mailBadge={mailBadge} mailEnabled={mailEnabled} mailBeta={mailBeta} isRoot={isRoot} />
           </MenuSurfaceContext>
         </SideSheetContent>
       </SideSheet>
 
       {/* a guest has nothing the palette searches (tasks, docs) */}
-      {paletteOpen && !guest ? <CommandPalette onClose={() => setPaletteOpen(false)} /> : null}
+      {paletteOpen && !guest ? <CommandPalette key={workspace.id} onClose={() => setPaletteOpen(false)} /> : null}
       {helpOpen ? <ShortcutHelpDialog onClose={() => setHelpOpen(false)} mailEnabled={mailEnabled} /> : null}
       <NavigationCommands />
       {/* a pull request opens over any page (`?pr=owner/repo/n`) */}

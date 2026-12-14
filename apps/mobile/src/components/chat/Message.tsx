@@ -1,16 +1,17 @@
 import { File, Paths } from 'expo-file-system'
-import { useState } from 'react'
-import { Image, Modal, Platform, Pressable, Share, useWindowDimensions, View } from 'react-native'
+import { type ReactNode, useMemo, useRef, useState } from 'react'
+import { Animated, Image, Modal, PanResponder, Platform, Pressable, Share, useWindowDimensions, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
-import { fileSize, hasReaction, isImage, type TextPart } from '../../data/chat'
-import type { ChatFileRecord } from '../../data/chat-api'
+import { fileSize, fitSize, hasReaction, isImage, mediaLabel, type TextPart } from '../../data/chat'
+import type { ChatFileRecord, ChatMediaBody } from '../../data/chat-api'
 import { relativeAgo, timeOfDay } from '../../data/format'
 import type { MessageRecord } from '../../data/orbit'
 import { showError, useServerImage } from '../../hooks/chat'
 import { useOrbit } from '../../orbit-context'
 import { cssColors, useTheme } from '../../theme'
 import { Avatar, Icon, IconButton, Spinner, Text } from '../../ui'
+import { ChatImage } from './ChatImage'
 import { Emoji } from './EmojiPicker'
 import { LinkCards } from './LinkCards'
 
@@ -23,6 +24,8 @@ export interface MessageHandlers {
   parts: (shown: string) => TextPart[]
   onLongPress: (message: MessageRecord) => void
   onReact: (message: MessageRecord, emoji: string) => void
+  /** A swipe to the left quotes the message in the composer. Absent when you cannot write here. */
+  onSwipeReply?: (message: MessageRecord) => void
   onAddReaction: (message: MessageRecord) => void
   /** A thread you follow has unread replies: its summary gets the web's pink square and a bold count. */
   threadUnread?: (rootId: string) => boolean
@@ -78,14 +81,15 @@ export function MessageItem({ message, groupStart, highlighted = false, handlers
   }
 
   const body = message.deleted ? 'Message deleted.' : handlers.text(message.body)
-  return (
+  const { onSwipeReply } = handlers
+  const row = (
     <Pressable
       onLongPress={() => handlers.onLongPress(message)}
       delayLongPress={350}
       accessibilityHint="Long press for actions"
       className={`${highlighted ? 'bg-primary/12' : mentioned ? 'bg-primary/8' : ''} ${groupStart ? 'mt-2' : 'mt-0'}`}
     >
-      {message.reply_to ? <Quote author={handlers.nameOf(message.reply_to.author_id)} body={message.reply_to.sticker && !message.reply_to.body ? 'Sticker' : handlers.text(message.reply_to.body)} /> : null}
+      {message.reply_to ? <Quote author={handlers.nameOf(message.reply_to.author_id)} body={mediaLabel(message.reply_to) ?? handlers.text(message.reply_to.body)} /> : null}
       <View className={`flex-row gap-2 px-3 pb-0.5 ${groupStart ? 'pt-1' : 'pt-0.5'}`}>
         <View className="w-7.5 pt-0.5">
           {groupStart ? (
@@ -129,6 +133,7 @@ export function MessageItem({ message, groupStart, highlighted = false, handlers
           ) : null}
           {message.deleted ? null : <LinkCards body={message.body} />}
           {message.sticker ? <Sticker url={message.sticker.url} name={message.sticker.name} /> : message.sticker_id && !message.deleted ? <Text className="text-[12px] text-muted-foreground">Sticker was deleted</Text> : null}
+          {message.media && !message.deleted ? <MessageMedia media={message.media} /> : null}
           {!message.deleted && message.attachments.length > 0 ? <Attachments files={message.attachments} hasText={body !== ''} /> : null}
           {!message.deleted && message.reactions.length > 0 ? (
             <View className="flex-row flex-wrap gap-1 mt-1">
@@ -164,6 +169,7 @@ export function MessageItem({ message, groupStart, highlighted = false, handlers
       </View>
     </Pressable>
   )
+  return onSwipeReply && !message.deleted ? <SwipeToReply onReply={() => onSwipeReply(message)}>{row}</SwipeToReply> : row
 }
 
 /** The web `MessageQuote`: a bent guide from the avatar column to the quoted author and the start of their text. */
@@ -177,6 +183,45 @@ function Quote({ author, body }: { author: string; body: string }) {
         <Text className="font-noto-medium text-[12px] text-foreground/90">{author} </Text>
         {body}
       </Text>
+    </View>
+  )
+}
+
+/** How far a row must slide to reply: past it the reply icon is fully shown. */
+const REPLY_AT = 56
+
+/**
+ * Slide a message to the left to reply, as in Telegram: a reply icon fades in at the right edge, and letting go past
+ * `REPLY_AT` replies. A swipe to the right stays free for the iOS back gesture; a vertical drag scrolls the list.
+ */
+function SwipeToReply({ onReply, children }: { onReply: () => void; children: ReactNode }) {
+  const { colors } = useTheme()
+  const offset = useRef(new Animated.Value(0)).current
+  const reply = useRef(onReply)
+  reply.current = onReply
+  const responder = useMemo(() => {
+    const settle = () => Animated.spring(offset, { toValue: 0, useNativeDriver: true, bounciness: 0 }).start()
+    return PanResponder.create({
+      onMoveShouldSetPanResponder: (_, gesture) => gesture.dx < -12 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 2,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderMove: (_, gesture) => offset.setValue(Math.min(0, Math.max(-REPLY_AT * 1.4, gesture.dx))),
+      onPanResponderRelease: (_, gesture) => {
+        if (gesture.dx <= -REPLY_AT) reply.current()
+        settle()
+      },
+      onPanResponderTerminate: settle,
+    })
+  }, [offset])
+  return (
+    <View {...responder.panHandlers}>
+      <Animated.View
+        pointerEvents="none"
+        className="absolute right-3 top-0 bottom-0 justify-center"
+        style={{ opacity: offset.interpolate({ inputRange: [-REPLY_AT, -16], outputRange: [1, 0], extrapolate: 'clamp' }) }}
+      >
+        <Icon name="reply" size={20} color={colors.mutedForeground} />
+      </Animated.View>
+      <Animated.View style={{ transform: [{ translateX: offset }] }}>{children}</Animated.View>
     </View>
   )
 }
@@ -201,7 +246,7 @@ function ReplySummary({ message, handlers }: { message: MessageRecord; handlers:
               {reply.bot_name ?? handlers.nameOf(reply.author_id)}
             </Text>
             <Text numberOfLines={1} className="text-[13px] leading-[17px] shrink text-muted-foreground">
-              {reply.sticker ? 'Sticker' : handlers.text(reply.body)}
+              {mediaLabel(reply) ?? handlers.text(reply.body)}
             </Text>
           </View>
         ) : null}
@@ -215,9 +260,40 @@ function ReplySummary({ message, handlers }: { message: MessageRecord; handlers:
   )
 }
 
-function Sticker({ url, name }: { url: string; name: string }) {
+/** A workspace sticker: 120px, whole, animated when its image is. */
+export function Sticker({ url, name }: { url: string; name: string }) {
   const image = useServerImage()
-  return <Image accessibilityLabel={`Sticker ${name}`} source={image(url)} className="size-30 mt-1" resizeMode="contain" />
+  return (
+    <View className="mt-1">
+      <ChatImage source={image(url)} label={`Sticker ${name}`} contain style={STICKER_SIZE} />
+    </View>
+  )
+}
+
+const STICKER_SIZE = { width: 120, height: 120 }
+const GIF_MAX = 260
+
+/**
+ * A GIF or sticker from KLIPY, straight from its CDN. A GIF keeps its aspect ratio in at most 260×260 (less on a narrow
+ * screen), rounded; a sticker sits like a workspace sticker.
+ */
+export function MessageMedia({ media }: { media: ChatMediaBody }) {
+  const { width: screen } = useWindowDimensions()
+  const label = `${media.kind === 'gif' ? 'GIF' : 'Sticker'}${media.title ? ` ${media.title}` : ''}`
+  if (media.kind === 'sticker') {
+    return (
+      <View className="mt-1">
+        <ChatImage source={{ uri: media.url }} label={label} contain style={STICKER_SIZE} />
+      </View>
+    )
+  }
+  // the row's padding, avatar column and gap, as `Attachments` counts them
+  const size = fitSize(media.width, media.height, Math.min(screen - 12 - 30 - 8 - 12, GIF_MAX), GIF_MAX)
+  return (
+    <View className="mt-1 rounded-md overflow-hidden bg-muted" style={size}>
+      <ChatImage source={{ uri: media.url }} label={label} style={size} />
+    </View>
+  )
 }
 
 /** The web `Attachments` at phone size: images in a grid (one alone up to 300px high), other files as cards. */
@@ -229,7 +305,7 @@ export function Attachments({ files, hasText }: { files: readonly ChatFileRecord
   const others = files.filter((file) => !isImage(file) || file.deleted)
   const maxWidth = Math.min(screen - 12 - 30 - 8 - 12, 512)
   const single = images.length === 1 ? images[0] : undefined
-  const singleSize = single?.width && single.height ? fit(single.width, single.height, maxWidth, 300) : { width: maxWidth, height: 200 }
+  const singleSize = single?.width && single.height ? fitSize(single.width, single.height, maxWidth, 300) : { width: maxWidth, height: 200 }
   const columns = images.length === 3 ? 3 : 2
   const cell = (maxWidth - (columns - 1) * 4) / columns
 
@@ -259,11 +335,6 @@ export function Attachments({ files, hasText }: { files: readonly ChatFileRecord
       <ImageViewer file={viewing} onClose={() => setViewing(null)} />
     </View>
   )
-}
-
-const fit = (width: number, height: number, maxWidth: number, maxHeight: number) => {
-  const scale = Math.min(1, maxWidth / width, maxHeight / height)
-  return { width: Math.round(width * scale), height: Math.round(height * scale) }
 }
 
 /**

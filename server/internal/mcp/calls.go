@@ -3,11 +3,14 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 
 	"github.com/coollabsio/orbit/server/internal/apitokens"
 	"github.com/coollabsio/orbit/server/internal/platform/id"
+	"github.com/coollabsio/orbit/server/internal/platform/jsonx"
 	"github.com/coollabsio/orbit/server/internal/platform/timestamp"
 	"github.com/coollabsio/orbit/server/internal/tokenapi"
 )
@@ -47,6 +50,9 @@ func (c *calls) executeAs(ctx context.Context, principals []*apitokens.Principal
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
+	if name == "search" {
+		return c.search(ctx, principal, args)
+	}
 	scope := requiredScope(name)
 	if scope == nil {
 		var empty struct{}
@@ -76,6 +82,11 @@ func (c *calls) executeAs(ctx context.Context, principals []*apitokens.Principal
 func result(value any, err error) (json.RawMessage, *RPCError) {
 	if err != nil {
 		return toolError(err)
+	}
+	if img, ok := value.(image); ok {
+		mimeType, _ := jsonx.Marshal(img.mimeType)
+		return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"image","data":"%s","mimeType":%s}],"isError":false}`,
+			base64.StdEncoding.EncodeToString(img.data), mimeType)), nil
 	}
 	out, err := structured(value)
 	if err != nil {
