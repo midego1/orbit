@@ -18,8 +18,8 @@ describe('describeStep', () => {
     expect(view.subject).toBe('Write the launch post')
     expect(view.risk).toBe('write')
     expect(view.fields).toEqual([
-      { label: 'Title', value: 'Write the launch post' },
-      { label: 'Priority', value: 'high' },
+      { key: 'title', label: 'Title', value: 'Write the launch post' },
+      { key: 'priority', label: 'Priority', value: 'high' },
     ])
   })
 
@@ -42,16 +42,16 @@ describe('describeStep', () => {
     ])
     const view = describeStep('create_task', { project_id: 'p-1', status_id: 's-1', title: 'x' }, names)
     expect(view.fields).toEqual([
-      { label: 'Project', value: 'Website' },
-      { label: 'Status', value: 'Todo' },
-      { label: 'Title', value: 'x' },
+      { key: 'project_id', label: 'Project', value: 'Website' },
+      { key: 'status_id', label: 'Status', value: 'Todo' },
+      { key: 'title', label: 'Title', value: 'x' },
     ])
   })
 
   test('bookkeeping and unnamed ids go under Details; what changes stays on the card', () => {
     const done = '0193a1b2-0000-7000-8000-000000000001'
     const view = describeStep('update_task', { task_id: '0193a1b2-0000-7000-8000-00000000abcd', expected_version: 5766222935801406, status_id: done }, new Map([[done, 'Done']]))
-    expect(view.fields).toEqual([{ label: 'Status', value: 'Done' }])
+    expect(view.fields).toEqual([{ key: 'status_id', label: 'Status', value: 'Done' }])
     expect(view.details.map((field) => field.label)).toEqual(['Task id', 'Expected version'])
     expect(view.details.find((field) => field.label === 'Expected version')?.value).toBe('5766222935801406')
   })

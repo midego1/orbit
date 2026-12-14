@@ -321,6 +321,20 @@ func (n *cardNames) assignees(ids any) []any {
 	return out
 }
 
+// allKnown reports whether the card shows every one of these member ids by name (at most 10, each known).
+func (n *cardNames) allKnown(ids []any) bool {
+	if len(ids) > 10 {
+		return false
+	}
+	for _, item := range ids {
+		userID, ok := item.(string)
+		if _, known := n.members[userID]; !ok || !known {
+			return false
+		}
+	}
+	return true
+}
+
 // isTaskKey: a project key (1 to 20 letters, digits or _) and a number without a leading zero, as GEN-12.
 func isTaskKey(key string) bool {
 	project, number, ok := strings.Cut(key, "-")
@@ -701,7 +715,12 @@ func priorityLabel(value any) string {
 
 // approvalPreview is the preview on an approval card, from the server's own reading of the item (never the client's
 // or the model's): for update_task the current task and each changed field before → after; for create_task the new
-// task as a card. Other changes show their arguments (and targets) only.
+// task as a card. Other changes show their arguments (and targets) only. The "before" values are read when the card
+// is made; the change carries the task's version (expected_version), so it fails if the task changed meanwhile.
+//
+// covered names the arguments the preview shows in full: the client folds only those under Details and keeps every
+// other argument visible on the card. An argument is covered when it changes nothing or has its own line; a change
+// the preview cannot show exactly (an unknown status, a due time within the same day) leaves it uncovered.
 func (e *Engine) approvalPreview(ctx context.Context, tool string, input json.RawMessage) map[string]any {
 	arguments := objectOf(input)
 	switch tool {
@@ -709,13 +728,35 @@ func (e *Engine) approvalPreview(ctx context.Context, tool string, input json.Ra
 		e.prepareNames(ctx, arguments)
 		projectID, _ := arguments["project_id"].(string)
 		statusID, _ := arguments["status_id"].(string)
-		return map[string]any{"kind": "create", "task": map[string]any{
+		status := statusView(e.names.status(statusID))
+		project := e.names.projectView(projectID)
+		assignees := e.names.assignees(arguments["assignee_ids"])
+		covered := []string{}
+		if title, ok := arguments["title"].(string); ok && cardText(title) == title {
+			covered = append(covered, "title")
+		}
+		if status != nil {
+			covered = append(covered, "status_id")
+		}
+		if project != nil {
+			covered = append(covered, "project_id")
+		}
+		if ids, ok := arguments["assignee_ids"].([]any); ok && e.names.allKnown(ids) {
+			covered = append(covered, "assignee_ids")
+		}
+		if priority, ok := arguments["priority"].(string); ok && cardPriority(priority) == priority {
+			covered = append(covered, "priority")
+		}
+		if due, ok := arguments["due_at"].(string); ok && cardDay(due) == due {
+			covered = append(covered, "due_at")
+		}
+		return map[string]any{"kind": "create", "covered": covered, "task": map[string]any{
 			"kind": "task", "id": nil, "key": nil, "title": cardText(arguments["title"]), "href": nil,
-			"status":    statusView(e.names.status(statusID)),
+			"status":    status,
 			"priority":  cardPriority(arguments["priority"]),
-			"assignees": e.names.assignees(arguments["assignee_ids"]),
+			"assignees": assignees,
 			"due":       cardDay(arguments["due_at"]),
-			"project":   e.names.projectView(projectID),
+			"project":   project,
 		}}
 	case "update_task":
 		taskRef, _ := arguments["task_id"].(string)
@@ -737,10 +778,20 @@ func (e *Engine) approvalPreview(ctx context.Context, tool string, input json.Ra
 			return nil
 		}
 		changes := []any{}
-		push := func(field, before, after string) {
-			if before != after {
+		covered := []string{"task_id", "expected_version"}
+		// cover adds the line of an argument: changed compares the stored values; when the shown before and after are
+		// the same text although the values differ, note says why (else the argument stays uncovered and visible)
+		cover := func(argument, field string, changed bool, before, after, note string) {
+			switch {
+			case !changed:
+			case before != after:
 				changes = append(changes, map[string]any{"field": field, "before": before, "after": after})
+			case note != "":
+				changes = append(changes, map[string]any{"field": field, "before": before, "after": after + " " + note})
+			default:
+				return
 			}
+			covered = append(covered, argument)
 		}
 		if statusID, ok := arguments["status_id"].(string); ok {
 			name := func(value any) string {
@@ -750,15 +801,20 @@ func (e *Engine) approvalPreview(ctx context.Context, tool string, input json.Ra
 				}
 				return "Unknown status"
 			}
-			push("Status", name(current["status_id"]), name(statusID))
+			currentID, _ := current["status_id"].(string)
+			if _, known := e.names.status(statusID); known || statusID == currentID {
+				cover("status_id", "Status", statusID != currentID, name(currentID), name(statusID), "(another status of that name)")
+			}
 		}
-		if _, ok := arguments["title"].(string); ok {
-			push("Title", cardText(current["title"]), cardText(arguments["title"]))
+		if title, ok := arguments["title"].(string); ok {
+			before, _ := current["title"].(string)
+			cover("title", "Title", title != before, cardText(before), cardText(title), "(changed in characters not shown)")
 		}
-		if _, ok := arguments["priority"].(string); ok {
-			push("Priority", priorityLabel(current["priority"]), priorityLabel(arguments["priority"]))
+		if priority, ok := arguments["priority"].(string); ok && cardPriority(priority) == priority {
+			cover("priority", "Priority", cardPriority(current["priority"]) != priority, priorityLabel(current["priority"]),
+				priorityLabel(priority), "")
 		}
-		if _, ok := arguments["assignee_ids"]; ok {
+		if ids, ok := arguments["assignee_ids"]; ok {
 			people := func(ids any) string {
 				names := []string{}
 				for _, person := range e.names.assignees(ids) {
@@ -769,7 +825,10 @@ func (e *Engine) approvalPreview(ctx context.Context, tool string, input json.Ra
 				}
 				return strings.Join(names, ", ")
 			}
-			push("Assignees", people(current["assignee_ids"]), people(wanted["assignee_ids"]))
+			if list, isList := ids.([]any); isList && e.names.allKnown(list) {
+				cover("assignee_ids", "Assignees", !sameIDs(current["assignee_ids"], list), people(current["assignee_ids"]),
+					people(list), "(other people of the same name)")
+			}
 		}
 		if due, ok := arguments["due_at"]; ok {
 			label := func(value any) string {
@@ -778,18 +837,49 @@ func (e *Engine) approvalPreview(ctx context.Context, tool string, input json.Ra
 				}
 				return "No due date"
 			}
-			push("Due", label(current["due_at"]), label(due))
-		}
-		if _, ok := arguments["description"].(string); ok {
-			clip := func(value any) string {
-				full, _ := value.(string)
-				return truncateChars(full, 200)
+			// a due date given as a day; a time within the day is shown as it is sent
+			if day, isDay := due.(string); due == nil || (isDay && cardDay(day) == day) {
+				cover("due_at", "Due", label(current["due_at"]) != label(due), label(current["due_at"]), label(due), "")
 			}
-			push("Description", clip(current["description"]), clip(arguments["description"]))
 		}
-		return map[string]any{"kind": "change", "task": card, "changes": changes}
+		if description, ok := arguments["description"].(string); ok {
+			before, _ := current["description"].(string)
+			clip := func(text string) string {
+				if utf8.RuneCountInString(text) <= 200 {
+					return text
+				}
+				return truncateChars(text, 199) + "…"
+			}
+			cover("description", "Description", description != before, clip(before), clip(description),
+				"(changed after the first 200 characters)")
+		}
+		return map[string]any{"kind": "change", "task": card, "changes": changes, "covered": covered}
 	}
 	return nil
+}
+
+// sameIDs reports whether two lists of ids hold the same ids, in any order.
+func sameIDs(left, right any) bool {
+	set := func(value any) map[string]bool {
+		out := map[string]bool{}
+		list, _ := value.([]any)
+		for _, item := range list {
+			if text, ok := item.(string); ok {
+				out[text] = true
+			}
+		}
+		return out
+	}
+	a, b := set(left), set(right)
+	if len(a) != len(b) {
+		return false
+	}
+	for key := range a {
+		if !b[key] {
+			return false
+		}
+	}
+	return true
 }
 
 // withCard sets the panel's view of a result: the server's card when it has one (replacing any card field of the

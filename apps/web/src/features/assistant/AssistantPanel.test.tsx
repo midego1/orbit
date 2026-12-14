@@ -147,7 +147,7 @@ test('"Allow in this chat" and Decline send their own answers', async () => {
 
 test('an update shows the task and each field before → after, with the arguments under Details', async () => {
   const task = { kind: 'task', key: 'LCH-1', title: 'Ship it', href: '/tasks/t1?workspace=w1', status: { name: 'Todo', category: 'unstarted', color: '#94a3b8' }, priority: 'low', assignees: [], due: null, project: { name: 'Launch', key: 'LCH' } }
-  serve(waiting('update_task', { task_id: 't1', priority: 'high' }, { risk: 'dangerous', allowForConversation: false, targets: [{ label: 'Task', value: 'LCH-1 “Ship it”' }], preview: { kind: 'change', task, changes: [{ field: 'Priority', before: 'Low', after: 'High' }] } }))
+  serve(waiting('update_task', { task_id: 't1', priority: 'high' }, { risk: 'dangerous', allowForConversation: false, targets: [{ label: 'Task', value: 'LCH-1 “Ship it”' }], preview: { kind: 'change', task, changes: [{ field: 'Priority', before: 'Low', after: 'High' }], covered: ['task_id', 'expected_version', 'priority'] } }))
   const view = renderPanel()
   await view.findByRole('button', { name: 'Approve' })
   const card = view.container.querySelector('[data-assistant-approval]')
@@ -159,6 +159,46 @@ test('an update shows the task and each field before → after, with the argumen
   // the targets and the arguments are still there, folded
   expect(card?.querySelector('details')?.textContent).toContain('LCH-1 “Ship it”')
   expect(view.getByText('This changes existing data. Check it before you approve.')).toBeTruthy()
+})
+
+/** The approval card's text outside its folded Details. */
+async function visibleOnCard(view: ReturnType<typeof renderPanel>): Promise<string> {
+  await view.findByRole('button', { name: 'Approve' })
+  const card = view.container.querySelector('[data-assistant-approval]')?.cloneNode(true) as HTMLElement
+  card.querySelector('details')?.remove()
+  return card.textContent ?? ''
+}
+
+const previewTask = { kind: 'task', key: 'LCH-1', title: 'Ship it', href: '/tasks/t1?workspace=w1', status: { name: 'Todo', category: 'unstarted', color: '#94a3b8' }, priority: 'low', assignees: [], due: null, project: { name: 'Launch', key: 'LCH' } }
+const otherProject = '0193aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee'
+
+test('an update the preview cannot show keeps its arguments and targets on the card', async () => {
+  // a move to another project: no before → after line, so nothing may hide under Details
+  serve(waiting('update_task', { task_id: 't1', expected_version: 3, project_id: otherProject }, { risk: 'dangerous', allowForConversation: false, targets: [{ label: 'Task', value: 'LCH-1 “Ship it”' }], preview: { kind: 'change', task: previewTask, changes: [], covered: ['task_id', 'expected_version'] } }))
+  const view = renderPanel()
+  const shown = await visibleOnCard(view)
+  expect(shown).toContain(otherProject)
+  expect(shown).toContain('LCH-1 “Ship it”')
+  expect(shown).not.toContain('Expected version')
+})
+
+test('next to the lines of a preview, every argument it does not cover stays visible', async () => {
+  serve(waiting('update_task', { task_id: 't1', priority: 'high', label_ids: ['bug'], duplicate_of_id: 't9', estimate: 8 }, { risk: 'dangerous', allowForConversation: false, targets: [], preview: { kind: 'change', task: previewTask, changes: [{ field: 'Priority', before: 'Low', after: 'High' }], covered: ['task_id', 'expected_version', 'priority'] } }))
+  const view = renderPanel()
+  const shown = await visibleOnCard(view)
+  expect(shown).toContain('bug')
+  expect(shown).toContain('t9')
+  expect(shown).toContain('8')
+  // the priority has its line; its argument folds under Details
+  expect(view.container.querySelector('[data-slot="change-list"]')?.textContent).toContain('High')
+  expect(shown.match(/high/g)?.length ?? 0).toBe(0)
+})
+
+test('a create preview keeps the arguments its card does not show visible', async () => {
+  serve(waiting('create_task', { project_id: 'p1', title: 'Ship it', description: 'Write the launch post' }, { risk: 'write', allowForConversation: false, targets: [], preview: { kind: 'create', task: { ...previewTask, key: null, href: null }, covered: ['title', 'project_id'] } }))
+  const view = renderPanel()
+  const shown = await visibleOnCard(view)
+  expect(shown).toContain('Write the launch post')
 })
 
 test('Stop ends the stream and asks the server to stop the run', async () => {
