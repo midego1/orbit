@@ -43,7 +43,8 @@ def unhandled(output):
     found, file, waiting = [], "", False
     for raw in output.splitlines():
         line = ANSI.sub("", raw).strip()
-        header = re.match(r"^(?:##\[group\])?(\S+\.(?:test|spec)\.[cm]?[jt]sx?):$", line)
+        # on GitHub Actions bun writes the header as a log group: `::group::<file>:`
+        header = re.match(r"^(?:::group::|##\[group\])?(\S+?\.(?:test|spec)\.[cm]?[jt]sx?):$", line)
         if header:
             file = header.group(1)
         elif "Unhandled error between tests" in line:
