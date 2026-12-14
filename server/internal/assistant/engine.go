@@ -69,6 +69,8 @@ func DefaultLimits() Limits {
 type Input struct {
 	Text string
 	Page string
+	// Mentions are the items the message names with "@", as the panel sent them (read again before the message).
+	Mentions []MentionRequest
 
 	Resume      bool
 	InterruptID string
@@ -185,12 +187,17 @@ func (e *Engine) Run(ctx context.Context, state *ConversationState, input Input)
 		state.Transcript = append(state.Transcript, userMessage(results))
 		e.Hooks.Checkpoint(keep, state)
 	} else {
-		e.startMessage(state, input.Text, input.Page)
+		// the member's mentions, read again with their own access before the first model step
+		mentions := e.resolveMentions(ctx, input.Mentions)
+		if ctx.Err() != nil {
+			return OutcomeCancelled
+		}
+		e.startMessage(state, input.Text, input.Page, mentions)
 	}
 	return e.modelLoop(ctx, state, deadline)
 }
 
-func (e *Engine) startMessage(state *ConversationState, text, page string) {
+func (e *Engine) startMessage(state *ConversationState, text, page string, mentions []Mention) {
 	content := []Block{}
 	// A call still waiting for approval is answered as "moved on", with the rest of its turn.
 	if pending := state.Pending; pending != nil {
@@ -207,6 +214,9 @@ func (e *Engine) startMessage(state *ConversationState, text, page string) {
 	if described, ok := pageContext(page); ok && page != "" {
 		content = append(content, textBlock("<page-context>"+described+"</page-context>"))
 	}
+	if described := mentionsText(state.Nonce, mentions); described != "" {
+		content = append(content, textBlock(described))
+	}
 	content = append(content, textBlock(text))
 	// a user turn that is already last (the results of a stopped run, or of a chat switched away from) takes the
 	// message too, so user and assistant turns keep alternating
@@ -215,7 +225,12 @@ func (e *Engine) startMessage(state *ConversationState, text, page string) {
 	} else {
 		state.Transcript = append(state.Transcript, userMessage(content))
 	}
-	state.Display = append(state.Display, userDisplay(newMessageID("user"), text))
+	message := userDisplay(newMessageID("user"), text)
+	if shown := mentionsDisplay(mentions); len(shown) > 0 {
+		// the panel shows these "@label" texts of the message as chips
+		message["metadata"] = map[string]any{"mentions": shown}
+	}
+	state.Display = append(state.Display, message)
 	state.Turn = TurnState{}
 }
 

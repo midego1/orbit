@@ -135,6 +135,10 @@ func pageContext(path string) (string, bool) {
 		description = fmt.Sprintf("task %s (get_task reads it)", parts[1])
 	case parts[0] == "tasks-trash":
 		description = "the task trash"
+	case len(parts) == 2 && parts[0] == "views" && isPathID(parts[1]):
+		description = fmt.Sprintf("the task view %s (get_view reads it)", parts[1])
+	case len(parts) == 3 && parts[0] == "views" && isPathID(parts[1]) && isPathID(parts[2]):
+		description = fmt.Sprintf("task %s in view %s (get_task reads it)", parts[2], parts[1])
 	case parts[0] == "views":
 		description = "the saved task views"
 	case len(parts) == 1 && parts[0] == "docs":
