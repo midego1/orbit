@@ -116,6 +116,9 @@ type Conversation struct {
 	ExpiresAt   int64
 	// BusyUntil: a run holds the conversation until this time.
 	BusyUntil *int64
+	// Model is the model the member picked for this chat (nil: the workspace's model). Each run checks it against the
+	// workspace's allowed models again (RunModel).
+	Model *string
 	// Title is the first message, cut short, or the member's own name for the chat; nil before the first message.
 	Title        *string
 	MessageCount int64
@@ -243,8 +246,8 @@ type Store struct {
 
 func NewStore(database *db.Database) *Store { return &Store{db: database} }
 
-const conversationColumns = "id, workspace_id, user_id, state_json, expires_at, run_until, title, message_count, " +
-	"active, created_at, updated_at"
+const conversationColumns = "id, workspace_id, user_id, state_json, expires_at, run_until, model, title, " +
+	"message_count, active, created_at, updated_at"
 
 const summaryColumns = "id, title, message_count, active, created_at, updated_at"
 
@@ -252,11 +255,14 @@ func scanConversation(row interface{ Scan(...any) error }) (*Conversation, error
 	var c Conversation
 	var state string
 	var busy sql.NullInt64
-	var title sql.NullString
+	var model, title sql.NullString
 	var active int64
-	if err := row.Scan(&c.ID, &c.WorkspaceID, &c.UserID, &state, &c.ExpiresAt, &busy, &title, &c.MessageCount,
+	if err := row.Scan(&c.ID, &c.WorkspaceID, &c.UserID, &state, &c.ExpiresAt, &busy, &model, &title, &c.MessageCount,
 		&active, &c.CreatedAt, &c.UpdatedAt); err != nil {
 		return nil, err
+	}
+	if model.Valid {
+		c.Model = &model.String
 	}
 	if title.Valid {
 		c.Title = &title.String
@@ -547,6 +553,48 @@ func (s *Store) Rename(ctx context.Context, conversationID, workspaceID, userID 
 		return nil, err
 	}
 	return &summary, tx.Commit()
+}
+
+// SetModel sets the chat's model (nil: the workspace's model), only on the user's own active conversation; false when
+// there is none. The caller checks the model against the workspace's allowed models first. It is a column of its own,
+// so a run that saves its state at the end does not undo it.
+func (s *Store) SetModel(ctx context.Context, conversationID, workspaceID, userID id.ID, model *string,
+	now timestamp.Millis) (bool, error) {
+	tx, err := s.db.WorkspaceTransaction(ctx, workspaceID.String())
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, "UPDATE assistant_conversations SET model = $1 WHERE id = $2 AND workspace_id = $3 "+
+		"AND user_id = $4 AND active = 1 AND expires_at > $5", model, conversationID, workspaceID, userID, now)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return changed == 1, tx.Commit()
+}
+
+// ClearModel clears the chat's model when it is still model (an admin took it off the allowed list); true when this
+// call cleared it, so the member is told once.
+func (s *Store) ClearModel(ctx context.Context, c *Conversation, model string) (bool, error) {
+	tx, err := s.db.WorkspaceTransaction(ctx, c.WorkspaceID.String())
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, "UPDATE assistant_conversations SET model = NULL WHERE id = $1 AND model = $2",
+		c.ID, model)
+	if err != nil {
+		return false, err
+	}
+	cleared, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return cleared == 1, tx.Commit()
 }
 
 // Delete deletes one of the user's conversations for good (the active one too), unless a run holds it. It returns

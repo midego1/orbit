@@ -394,6 +394,10 @@ export type AssistantConversation = {
     updated_at: string;
     expires_at: string;
     busy: boolean;
+    /**
+     * The model this chat's next run uses: the member's pick while the workspace allows it, else the workspace's model
+     */
+    model: string;
 };
 
 export type AssistantConversationCreated = {
@@ -440,6 +444,10 @@ export type AssistantSettings = {
     provider: string;
     model: string;
     models: Array<string>;
+    /**
+     * The models members may pick per chat: the workspace's model first, then the others an admin allowed
+     */
+    allowed_models: Array<string>;
     key: {
         set: boolean;
         last4: string | null;
@@ -466,13 +474,24 @@ export type AssistantSettingsBody = {
      */
     api_key?: string | null;
     daily_token_cap?: number | null;
+    /**
+     * The other offered models members may pick per chat; absent or null keeps them.
+     */
+    allowed_models?: Array<string> | null;
 };
 
 export type AssistantStatus = {
     conversation: null | AssistantConversation;
     setup: 'ready' | 'no_key' | 'no_app_key';
     can_manage: boolean;
+    /**
+     * The workspace's model
+     */
     model: string;
+    /**
+     * The models a member may pick for a chat: the workspace's model first
+     */
+    models: Array<string>;
 };
 
 export type AssistantUsage = {
@@ -13986,6 +14005,24 @@ export type AssistantConversationSummary = {
     active: boolean;
     created_at: string;
     updated_at: string;
+};
+
+export type AssistantChatModelBody = {
+    /**
+     * One of the workspace's allowed models; null: the workspace's model
+     */
+    model?: string | null;
+};
+
+export type AssistantChatModel = {
+    /**
+     * The model this chat's next run uses
+     */
+    model: string;
+    /**
+     * The models a member may pick for a chat: the workspace's model first
+     */
+    models: Array<string>;
 };
 
 export type PublicCreateExportData = {
@@ -37720,6 +37757,61 @@ export type ContinueAssistantConversationResponses = {
 };
 
 export type ContinueAssistantConversationResponse = ContinueAssistantConversationResponses[keyof ContinueAssistantConversationResponses];
+
+export type SetAssistantChatModelData = {
+    body: AssistantChatModelBody;
+    headers?: {
+        /**
+         * Frontend contract identifier. Unsupported values return contract_mismatch; current value: orbit-api-v1.
+         */
+        'X-Orbit-Contract'?: string;
+    };
+    path: {
+        workspace_id: string;
+        conversation_id: string;
+    };
+    query?: never;
+    url: '/api/v1/workspaces/{workspace_id}/assistant/conversations/{conversation_id}/model';
+};
+
+export type SetAssistantChatModelErrors = {
+    /**
+     * invalid_proxy_headers, invalid_request
+     */
+    400: TaskProblem;
+    /**
+     * authentication_required
+     */
+    401: TaskProblem;
+    /**
+     * origin_forbidden
+     */
+    403: TaskProblem;
+    /**
+     * not_found, conversation_gone
+     */
+    404: TaskProblem;
+    /**
+     * contract_mismatch
+     */
+    409: TaskProblem;
+    /**
+     * model_not_allowed
+     */
+    422: TaskProblem;
+    /**
+     * unavailable
+     */
+    503: TaskProblem;
+};
+
+export type SetAssistantChatModelError = SetAssistantChatModelErrors[keyof SetAssistantChatModelErrors];
+
+export type SetAssistantChatModelResponses = {
+    200: AssistantChatModel;
+};
+
+export type SetAssistantChatModelResponse = SetAssistantChatModelResponses[keyof SetAssistantChatModelResponses];
 
 export type StopAssistantRunData = {
     body?: never;

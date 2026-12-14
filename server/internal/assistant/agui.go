@@ -17,6 +17,8 @@ type Event = map[string]any
 // notices through its context.
 type Emitter struct {
 	Send func(Event)
+	// AfterStart is a CUSTOM event sent once, right after RUN_STARTED (AG-UI wants that event first).
+	AfterStart Event
 }
 
 func (e *Emitter) emit(event Event) {
@@ -27,6 +29,11 @@ func (e *Emitter) emit(event Event) {
 
 func (e *Emitter) runStarted(threadID, runID string) {
 	e.emit(Event{"type": "RUN_STARTED", "threadId": threadID, "runId": runID})
+	if e != nil && e.AfterStart != nil {
+		after := e.AfterStart
+		e.AfterStart = nil
+		e.emit(after)
+	}
 }
 
 func (e *Emitter) runFinished(threadID, runID string, outcome map[string]any) {

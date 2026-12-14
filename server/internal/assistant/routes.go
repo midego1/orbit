@@ -157,6 +157,7 @@ func Register(r *httpx.Router, s *Service) {
 	r.Handle("DELETE "+base+"/conversations/{conversation_id}", s.deleteConversation)
 	r.Handle("POST "+base+"/conversations/{conversation_id}/continue", s.continueConversation)
 	r.Handle("POST "+base+"/conversations/{conversation_id}/stop", s.stop)
+	r.Handle("PUT "+base+"/conversations/{conversation_id}/model", s.setChatModel)
 	r.Handle("POST "+base+"/run", s.run)
 	r.Handle("GET "+base+"/settings", s.getSettings)
 	r.Handle("PUT "+base+"/settings", s.saveSettings)
@@ -230,8 +231,9 @@ func (s *Service) resolveKey(workspaceID id.ID, settings *AISettings) keyState {
 }
 
 // conversationView is the AG-UI messages of a conversation, with the approval card that waits, if any (only the active
-// conversation can answer an approval: an archived one never shows its card).
-func conversationView(c *Conversation, now timestamp.Millis) map[string]any {
+// conversation can answer an approval: an archived one never shows its card), and the model its next run uses.
+func conversationView(c *Conversation, settings *AISettings, now timestamp.Millis) map[string]any {
+	model, _ := RunModel(settings, c.Model)
 	messages := make([]map[string]any, 0, len(c.State.Display))
 	for _, message := range c.State.Display {
 		copied := make(map[string]any, len(message)+1)
@@ -259,7 +261,18 @@ func conversationView(c *Conversation, now timestamp.Millis) map[string]any {
 		"updated_at":    timestamp.FromMillis(c.UpdatedAt),
 		"expires_at":    timestamp.FromMillis(c.ExpiresAt),
 		"busy":          c.BusyUntil != nil && *c.BusyUntil > now.Int64(),
+		"model":         model,
 	}
+}
+
+// conversationResponse is {"conversation": …}, with the model its next run uses (the workspace's settings are read
+// for it).
+func (s *Service) conversationResponse(c *httpx.Ctx, conversation *Conversation, now timestamp.Millis) error {
+	settings, err := s.settings.Get(c.Context(), conversation.WorkspaceID)
+	if err != nil {
+		return unavailable(err)
+	}
+	return c.OK(map[string]any{"conversation": conversationView(conversation, settings, now)})
 }
 
 // summaryView is a conversation as the history lists it.
@@ -346,7 +359,7 @@ func (s *Service) openConversation(c *httpx.Ctx) error {
 	if found == nil {
 		return noConversation()
 	}
-	return c.OK(map[string]any{"conversation": conversationView(found, now)})
+	return s.conversationResponse(c, found, now)
 }
 
 func (s *Service) renameConversation(c *httpx.Ctx) error {
@@ -423,7 +436,8 @@ func (s *Service) continueConversation(c *httpx.Ctx) error {
 	case SwitchNotFound:
 		return noConversation()
 	}
-	return c.OK(map[string]any{"conversation": conversationView(resumed, now)})
+	// a continued chat keeps its model pick; its next run checks it against the allowed models again
+	return s.conversationResponse(c, resumed, now)
 }
 
 func modelOf(settings *AISettings) string {
@@ -453,13 +467,14 @@ func (s *Service) currentConversation(c *httpx.Ctx) error {
 	}
 	var view any
 	if current != nil {
-		view = conversationView(current, now)
+		view = conversationView(current, settings, now)
 	}
 	return c.OK(map[string]any{
 		"conversation": view,
 		"setup":        s.resolveKey(m.workspaceID, settings).word,
 		"can_manage":   canManage,
 		"model":        modelOf(settings),
+		"models":       ChatModels(settings),
 	})
 }
 
@@ -476,7 +491,53 @@ func (s *Service) newConversation(c *httpx.Ctx) error {
 	if created == nil {
 		return stillWorking()
 	}
-	return c.OK(map[string]any{"conversation": conversationView(created, now)})
+	return s.conversationResponse(c, created, now)
+}
+
+// setChatModel picks the model of the member's own open chat: only one of the workspace's allowed models (the server
+// never takes a model name it did not offer). Each run checks the pick again, as an admin can take it off the list
+// later.
+func (s *Service) setChatModel(c *httpx.Ctx) error {
+	m, err := s.member(c)
+	if err != nil {
+		return err
+	}
+	conversationID, err := httpx.ParseID(c.Path("conversation_id"), noConversation())
+	if err != nil {
+		return err
+	}
+	var body struct {
+		// Model nil: the workspace's model.
+		Model *string `json:"model"`
+	}
+	if err := c.DecodeJSON(&body); err != nil {
+		return err
+	}
+	settings, err := s.settings.Get(c.Context(), m.workspaceID)
+	if err != nil {
+		return unavailable(err)
+	}
+	allowed := ChatModels(settings)
+	var picked *string
+	switch {
+	// the workspace's own model is stored as no pick, so the chat follows a later change of that model
+	case body.Model == nil || *body.Model == allowed[0]:
+	case contains(allowed, *body.Model):
+		picked = body.Model
+	default:
+		return httpx.NewError(http.StatusUnprocessableEntity, "model_not_allowed", "Model not allowed",
+			"This workspace does not allow that model for chats.")
+	}
+	changed, err := s.store.SetModel(c.Context(), conversationID, m.workspaceID, m.userID, picked, timestamp.Now())
+	if err != nil {
+		return unavailable(err)
+	}
+	if !changed {
+		return httpx.NewError(http.StatusNotFound, "conversation_gone", "Not found",
+			"This chat is not the open one any more. Start a new chat, or continue it from the history.")
+	}
+	model, _ := RunModel(settings, picked)
+	return c.OK(map[string]any{"model": model, "models": allowed})
 }
 
 func (s *Service) stop(c *httpx.Ctx) error {
@@ -730,6 +791,8 @@ func (s *Service) run(c *httpx.Ctx) error {
 		return unavailable(err)
 	}
 	current = fresh
+	// the chat's model as stored now (a pick made while this run waited for the lease counts), checked again
+	model, dropped := RunModel(settings, current.Model)
 	state := current.State
 	if state.Nonce == "" {
 		state.Nonce = newNonce()
@@ -789,6 +852,15 @@ func (s *Service) run(c *httpx.Ctx) error {
 		}
 	}()
 	out := &Emitter{Send: stream.send}
+	// an admin took the chat's model off the list: the chat goes back to the workspace's model, and says so once
+	if dropped != "" {
+		if cleared, err := s.store.ClearModel(keep, current, dropped); err != nil {
+			slog.Warn("assistant chat model could not be cleared", "error", err)
+		} else if cleared {
+			out.AfterStart = Event{"type": "CUSTOM", "name": "orbit.model_fallback",
+				"value": map[string]any{"model": model, "previous": dropped}}
+		}
+	}
 	tools := &sessionTools{tools: s.tools, principal: func(ctx context.Context) (*apitokens.Principal, error) {
 		return s.principal(ctx, m.workspaceID, current.ID, m.userID)
 	}}
@@ -798,7 +870,7 @@ func (s *Service) run(c *httpx.Ctx) error {
 		Targets:     newTargetResolver(tools, s.db, m.workspaceID),
 		Hooks:       &dbHooks{service: s, conversation: current, userID: m.userID, runID: in.RunID},
 		Registry:    s.registry,
-		Model:       modelOf(settings),
+		Model:       model,
 		System:      system,
 		WorkspaceID: m.workspaceID,
 		ThreadID:    in.ThreadID,
@@ -1024,6 +1096,8 @@ type settingsBody struct {
 	// DailyTokenCap is the tokens per UTC day for the whole workspace (cache reads count a tenth); absent or null
 	// keeps it.
 	DailyTokenCap *int64 `json:"daily_token_cap"`
+	// AllowedModels are the other models members may pick per chat; absent or null keeps them.
+	AllowedModels *[]string `json:"allowed_models"`
 }
 
 type testBody struct {
@@ -1171,6 +1245,7 @@ func (s *Service) settingsView(ctx context.Context, workspaceID id.ID) (map[stri
 		"provider":            ProviderAnthropic,
 		"model":               modelOf(settings),
 		"models":              OfferedModels,
+		"allowed_models":      ChatModels(settings),
 		"key":                 map[string]any{"set": own || s.options.ServerKey != "", "last4": last4, "source": source},
 		"app_key":             s.options.AppKey != nil,
 		"gateway":             s.options.Gateway != nil,
@@ -1219,7 +1294,7 @@ func (s *Service) saveSettings(c *httpx.Ctx) error {
 		}
 	}
 	if err := s.settings.Save(c.Context(), m.workspaceID, m.userID, body.Model, change, body.DailyTokenCap,
-		timestamp.Now()); err != nil {
+		body.AllowedModels, timestamp.Now()); err != nil {
 		return settingsProblem(err)
 	}
 	view, err := s.settingsView(c.Context(), m.workspaceID)
@@ -1239,7 +1314,7 @@ func (s *Service) removeKey(c *httpx.Ctx) error {
 		return settingsProblem(err)
 	}
 	if err := s.settings.Save(c.Context(), m.workspaceID, m.userID, modelOf(settings), KeyChange{Remove: true}, nil,
-		timestamp.Now()); err != nil {
+		nil, timestamp.Now()); err != nil {
 		return settingsProblem(err)
 	}
 	view, err := s.settingsView(c.Context(), m.workspaceID)

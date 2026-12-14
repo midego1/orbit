@@ -10,6 +10,7 @@ package assistant
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -39,7 +40,8 @@ const (
 	dayMillis             = 86_400_000
 )
 
-// OfferedModels are the models the settings page offers, best value first.
+// OfferedModels are the models the settings page offers, best value first. Behind the gateway these are also the
+// model names LiteLLM serves, so they stay exactly these strings: a chat's pick and the allow-list hold only them.
 var OfferedModels = []string{"claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"}
 
 // AISettings is a workspace's stored settings.
@@ -49,6 +51,55 @@ type AISettings struct {
 	Key      *SealedKey
 	// DailyTokenCap nil: DefaultDailyTokenCap.
 	DailyTokenCap *int64
+	// AllowedModels are the other models members may pick per chat (offered models only, in the offered order; the
+	// workspace's model is always allowed).
+	AllowedModels []string
+}
+
+// ChatModels is the models a chat may use in a workspace: its model first, then the others an admin allowed (offered
+// models only, in the offered order).
+func ChatModels(settings *AISettings) []string {
+	workspaceModel := modelOf(settings)
+	models := []string{workspaceModel}
+	if settings == nil {
+		return models
+	}
+	for _, offered := range OfferedModels {
+		if offered != workspaceModel && contains(settings.AllowedModels, offered) {
+			models = append(models, offered)
+		}
+	}
+	return models
+}
+
+// RunModel is the model a run uses: the chat's pick while it is allowed, else the workspace's model. dropped is the
+// pick that is no longer allowed, if any.
+func RunModel(settings *AISettings, picked *string) (model string, dropped string) {
+	allowed := ChatModels(settings)
+	switch {
+	case picked == nil:
+		return allowed[0], ""
+	case contains(allowed, *picked):
+		return *picked, ""
+	default:
+		return allowed[0], *picked
+	}
+}
+
+// parseAllowed is the stored list: offered models only, each once, in the offered order (anything else in the column
+// is ignored).
+func parseAllowed(raw sql.NullString) []string {
+	var parsed []string
+	if raw.Valid {
+		_ = json.Unmarshal([]byte(raw.String), &parsed)
+	}
+	allowed := []string{}
+	for _, offered := range OfferedModels {
+		if contains(parsed, offered) {
+			allowed = append(allowed, offered)
+		}
+	}
+	return allowed
 }
 
 // SealedKey is an API key sealed with the app key.
@@ -171,9 +222,10 @@ func (s *Settings) Get(ctx context.Context, workspaceID id.ID) (*AISettings, err
 	var sealed []byte
 	var last4 sql.NullString
 	var dailyCap sql.NullInt64
-	err := s.db.Pool().QueryRowContext(ctx, "SELECT provider, model, api_key_sealed, api_key_last4, daily_token_cap "+
-		"FROM workspace_ai_settings WHERE workspace_id = $1", workspaceID).
-		Scan(&settings.Provider, &settings.Model, &sealed, &last4, &dailyCap)
+	var allowed sql.NullString
+	err := s.db.Pool().QueryRowContext(ctx, "SELECT provider, model, api_key_sealed, api_key_last4, daily_token_cap, "+
+		"allowed_models FROM workspace_ai_settings WHERE workspace_id = $1", workspaceID).
+		Scan(&settings.Provider, &settings.Model, &sealed, &last4, &dailyCap, &allowed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -186,6 +238,7 @@ func (s *Settings) Get(ctx context.Context, workspaceID id.ID) (*AISettings, err
 	if dailyCap.Valid {
 		settings.DailyTokenCap = &dailyCap.Int64
 	}
+	settings.AllowedModels = parseAllowed(allowed)
 	return &settings, nil
 }
 
@@ -196,11 +249,23 @@ type KeyChange struct {
 	Remove bool
 }
 
-// Save saves the model, the key change and, when dailyTokenCap is set, the daily limit.
+// Save saves the model, the key change, when dailyTokenCap is set the daily limit, and when allowedModels is set the
+// other models members may pick per chat (offered models only; the workspace's model is dropped from it, as it is
+// always allowed).
 func (s *Settings) Save(ctx context.Context, workspaceID, userID id.ID, model string, key KeyChange,
-	dailyTokenCap *int64, now timestamp.Millis) error {
+	dailyTokenCap *int64, allowedModels *[]string, now timestamp.Millis) error {
 	if !contains(OfferedModels, model) {
 		return ErrUnknownModel
+	}
+	if allowedModels != nil {
+		if len(*allowedModels) > len(OfferedModels) {
+			return ErrUnknownModel
+		}
+		for _, allowed := range *allowedModels {
+			if !contains(OfferedModels, allowed) {
+				return ErrUnknownModel
+			}
+		}
 	}
 	if dailyTokenCap != nil && (*dailyTokenCap < 1 || *dailyTokenCap > MaxDailyTokenCap) {
 		return ErrInvalidCap
@@ -262,6 +327,28 @@ func (s *Settings) Save(ctx context.Context, workspaceID, userID id.ID, model st
 			return err
 		}
 		metadata["daily_token_cap"] = *dailyTokenCap
+	}
+	if allowedModels != nil {
+		others := []string{}
+		for _, offered := range OfferedModels {
+			if offered != model && contains(*allowedModels, offered) {
+				others = append(others, offered)
+			}
+		}
+		var stored *string
+		if len(others) > 0 {
+			encoded, err := json.Marshal(others)
+			if err != nil {
+				return err
+			}
+			text := string(encoded)
+			stored = &text
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE workspace_ai_settings SET allowed_models = $1 WHERE workspace_id = $2",
+			stored, workspaceID); err != nil {
+			return err
+		}
+		metadata["allowed_models"] = others
 	}
 	if err := audit.Record(ctx, tx, workspaceID, audit.Entry{ActorID: &userID, Action: "workspace.ai_settings_updated",
 		Outcome: audit.Success, ResourceType: "workspace", ResourceID: &workspaceID, RequestID: requestID,
