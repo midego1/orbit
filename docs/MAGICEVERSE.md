@@ -26,7 +26,8 @@ named here.
 | pull request into `magiceverse`, manual run | none: tests and an amd64 test build only |
 
 The base images of upstream's `Dockerfile` are pinned by digest in `.github/magiceverse/base-images.txt` without
-changing the `Dockerfile` (buildx named contexts); the build checks the pins in its provenance, and fails when upstream
+changing the `Dockerfile` (buildx named contexts); the build checks the pins in the provenance of the smoke build and,
+after the push, of the published amd64 and arm64 images, and fails when upstream
 moves to a base image that the list does not pin: add its index digest there.
 
 `<version>` is upstream's version (`apps/web/package.json`), `<short sha>` the first 7 characters of the commit of
@@ -113,6 +114,10 @@ and fails on:
 
 - every failure that is not listed (file and name: the same name in another file is not excused);
 - a test file that does not load: bun counts it as a failure, or a file, that its report does not name;
+- an error outside any test (bun's ` N error`, "Unhandled error between tests": a timer or promise that throws after
+  its test ended), unless it is listed as `<file>::(unhandled error) <first line>` with the file bun was running when
+  it surfaced. An error that surfaces only after bun's summary is not caught when every failure is listed (bun then
+  only exits 1);
 - a failure that passes when it runs alone: it depends on the order of the run. Fix it, or, if it is upstream's test,
   list it. The run reruns each unlisted failure alone only to say which of the two it is.
 

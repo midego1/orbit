@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Self-test of .github/scripts/magiceverse-web-tests.py on small test trees: it must pass only when every failure is
 # listed, and fail on an unlisted failure, a test file that does not load, a failure that depends on the order of the
-# run, and a listed name in another file. Run from the repository root; needs bun and python3.
+# run, a listed name in another file, and an unlisted error outside any test. Run from the repository root; needs bun and python3.
 set -euo pipefail
 gate=$(pwd)/.github/scripts/magiceverse-web-tests.py
 tmp=$(mktemp -d)
@@ -76,7 +76,29 @@ describe('Group', () => { test('known fails', () => expect(1).toBe(2)) })
 EOF
 case_ otherfile 1 "src/d.test.ts::Group > known fails"
 
-# 6. a line without a file: refused
+# 6. an error outside any test (a timer that throws after its test ended), next to a listed failure: fail
+leak() {
+  file "$1/src/leak.test.ts" <<'EOF'
+import { beforeAll, describe, expect, test } from 'bun:test'
+test('leaks a timer', () => { setTimeout(() => { throw new Error('boom') }, 5); expect(1).toBe(1) })
+describe('later', () => {
+  beforeAll(async () => { await new Promise((r) => setTimeout(r, 50)) })
+  test('runs after a slow hook', () => {})
+})
+EOF
+}
+tree outside 'src/a.test.ts::Group > known fails'
+base outside
+leak outside
+case_ outside 1 "src/leak.test.ts::(unhandled error) error: boom: an error outside any test"
+
+# 7. the same error, listed with the file it surfaces in and its first line: pass
+tree outsidelisted 'src/a.test.ts::Group > known fails' 'src/leak.test.ts::(unhandled error) error: boom'
+base outsidelisted
+leak outsidelisted
+case_ outsidelisted 0 "all listed"
+
+# 8. a line without a file: refused
 tree format 'Group > known fails'
 base format
 case_ format 1 "write \`<file>::<test>\`"

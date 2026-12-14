@@ -166,14 +166,7 @@ jobs:
       - name: The build used the pinned base images
         env:
           METADATA: ${{ steps.build.outputs.metadata }}
-        run: |
-          missing=0
-          while read -r first second; do
-            case "$first" in "" | \#*) continue ;; esac
-            pin=${second:-$first}
-            if ! grep -qF "${pin##*@}" <<< "$METADATA"; then echo "::error::$pin is not in the build's provenance"; missing=1; fi
-          done < .github/magiceverse/base-images.txt
-          [ "$missing" = 0 ] || { echo "$METADATA"; exit 1; }
+        run: bash .github/scripts/magiceverse-check-pins.sh
       - name: Smoke test
         run: |
           docker run --rm orbit:check --help > /dev/null

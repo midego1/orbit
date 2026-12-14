@@ -104,14 +104,7 @@ jobs:
       - name: The build used the pinned base images
         env:
           METADATA: ${{ steps.build.outputs.metadata }}
-        run: |
-          missing=0
-          while read -r first second; do
-            case "$first" in "" | \#*) continue ;; esac
-            pin=${second:-$first}
-            if ! grep -qF "${pin##*@}" <<< "$METADATA"; then echo "::error::$pin is not in the build's provenance"; missing=1; fi
-          done < .github/magiceverse/base-images.txt
-          [ "$missing" = 0 ] || { echo "$METADATA"; exit 1; }
+        run: bash .github/scripts/magiceverse-check-pins.sh
       - name: Smoke test
         run: |
           docker run --rm orbit:smoke --help > /dev/null
@@ -139,11 +132,17 @@ jobs:
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
             org.opencontainers.image.title=Orbit (magiceverse)
             org.opencontainers.image.description=coollabsio/orbit with Ask AI, built from the magiceverse branch of ${{ github.repository }}
+          provenance: mode=min
           push: true
           cache-from: |
             type=gha,scope=magiceverse-amd64
             type=gha,scope=magiceverse-arm64
           cache-to: type=gha,mode=max,scope=magiceverse-arm64
+      # The same pins as the smoke build above; this checks the published images themselves (amd64 and arm64).
+      - name: The pushed images used the pinned base images
+        env:
+          METADATA: ${{ steps.push.outputs.metadata }}
+        run: bash .github/scripts/magiceverse-check-pins.sh
       - name: Check the manifest and write the digest
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
