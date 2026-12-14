@@ -231,6 +231,11 @@ step named `orbit_summary` whose result is `{"card": {"kind": "summary", "change
 - Removing a member from a workspace deletes their conversations there at once (a rejoin does not bring them back),
   and deleting an account deletes all of its conversations. When a workspace is deleted for good, its conversations
   go with it.
+- A conversation keeps the tool results as the member saw them then. Losing access to one project (a private project
+  they leave or are removed from) while staying in the workspace does not change those earlier answers: they stay in
+  the member's own history until the chat expires (30 days after its last use) or the member deletes it. Every new
+  run reads with the member's access of that moment, so nothing new about the project reaches them. Removing them
+  from the workspace deletes their conversations at once.
 - A conversation is private to its member: nobody else can list, open, rename, continue or delete it, not even a
   workspace owner or admin, and no admin page or workspace export includes it (instance backups hold it, like every
   table). The API answers another member's or another workspace's conversation with 404.
