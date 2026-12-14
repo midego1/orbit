@@ -32,6 +32,8 @@ import { useWorkspace } from '@/features/workspaces/workspaceContext'
 import { useAllStatuses, useProjects } from '@/features/tasks/api/projects'
 import { assistantUi, useAssistantUi } from './assistantStore'
 import { useFollowGuard } from './followGuard'
+import { deriveRun, IDLE_RUN } from './assistantRunState'
+import { AssistantStatusLine } from './AssistantRunIndicators'
 import { CONTRACT_ID } from '@/api/client'
 import { assistantKeys, assistantProblem, assistantRunUrl, continueConversation, fetchAssistantStatus, modelName, openConversation, setChatModel, startConversation, stopConversation, type AssistantConversation, type AssistantStatus, type ConversationSummary } from './api'
 import { ChatModelPicker, type ChatModels } from './ChatModelPicker'
@@ -485,16 +487,20 @@ function Thread({ chatModels, onClose, onNewChat, onHistory, earlier, setMention
   const empty = messages.length === 0
   const last = messages.at(-1)
   const callInFlight = last?.role === 'assistant' && last.content.some((part) => part.type === 'tool-call' && part.result === undefined)
-  const thinking = running && !callInFlight
+  const run = deriveRun({ running, messages })
+  // not while an approved change runs: its step (in the message that asked for it) shows that, and the status line
+  // says "Changing …"
+  const thinking = running && !callInFlight && run.state === 'thinking'
 
-  // an earlier conversation never runs: the dock's activity stays with the open chat
+  // an earlier conversation never runs: the page edge and the status line stay with the open chat
   useEffect(() => {
-    if (!earlier) assistantUi.setActivity(waiting ? 'waiting' : running ? 'working' : null)
+    if (!earlier) assistantUi.setRun(run)
+    // the run is derived from these two
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [waiting, running])
+  }, [running, messages])
   useEffect(
     () => () => {
-      if (!earlier) assistantUi.setActivity(null)
+      if (!earlier) assistantUi.setRun(IDLE_RUN)
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
@@ -565,6 +571,7 @@ function Thread({ chatModels, onClose, onNewChat, onHistory, earlier, setMention
       title={earlier?.title}
       leading={earlier ? <BackButton onBack={earlier.onBack} label="Back to the history" /> : undefined}
     >
+      {earlier ? null : <AssistantStatusLine />}
       <TaskChipContext value={textRun}>
         <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
           <ThreadPrimitive.Viewport autoScroll className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">
@@ -796,7 +803,8 @@ function Step(props: ToolCallMessagePartProps) {
   const note = line === view.subject || linkOnly ? '' : line
   const isChange = view.risk !== 'read'
   return (
-    <div className="flex min-w-0 flex-col">
+    // the step that runs now gets a soft ring in the state's colour (index.css)
+    <div data-assistant-step={outcome === 'running' ? 'running' : undefined} className="flex min-w-0 flex-col">
       <div className="flex min-w-0 items-center gap-2 text-[0.8125rem]">
         <span className="flex size-4 shrink-0 items-center justify-center">
           {linkOnly ? <ArrowUpRight className="size-3.5 text-muted-foreground" aria-hidden="true" /> : <OutcomeIcon outcome={outcome} />}

@@ -493,3 +493,29 @@ test('a reloaded message shows the mentions the server checked as chips, and oth
   expect(chip.closest('p')?.textContent).toBe('Is Task: @LCH-1 done? Ask @Bob')
   expect(view.container.querySelectorAll('[data-mention]')).toHaveLength(1)
 })
+
+test('a waiting change shows in the status line and the app-wide run state, and approving it ends both', async () => {
+  serve(waiting('update_task', { task_id: 'LCH-1', title: 'Ship it' }, { risk: 'write', allowForConversation: false }), () =>
+    sse(started, { type: 'TOOL_CALL_RESULT', messageId: 'tool-toolu_1', toolCallId: 'toolu_1', content: '{"ok":true}', role: 'tool' }, finished),
+  )
+  const view = renderPanel()
+  const approve = await view.findByRole('button', { name: 'Approve' })
+  await waitFor(() => expect(assistantUi.get().run).toEqual({ state: 'waiting', text: 'Waiting for your approval' }))
+  expect(view.container.querySelector('[data-assistant-status]')?.textContent).toBe('Waiting for your approval')
+  fireEvent.click(approve)
+  await waitFor(() => expect(assistantUi.get().run.state).toBe('idle'))
+  expect(view.container.querySelector('[data-assistant-status]')?.textContent).toBe('')
+})
+
+test('an earlier chat from the history leaves the run state to the open chat', async () => {
+  serve(ready(), undefined, historyServer([]))
+  const view = renderPanel()
+  fireEvent.click(await view.findByRole('button', { name: 'Chat history' }))
+  fireEvent.click(await view.findByRole('button', { name: /^Launch plan/ }))
+  const region = await view.findByRole('region', { name: 'Ask AI: Launch plan' })
+  const earlier = within(region)
+  await earlier.findByText('Plan the launch')
+  // its step once waited for approval: neither the app-wide state nor a status line of its own shows that
+  expect(region.querySelector('[data-assistant-status]')).toBeNull()
+  expect(assistantUi.get().run.state).toBe('idle')
+})

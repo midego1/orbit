@@ -33,6 +33,15 @@ endpoint described below.
   what it acts on (the server's `targets`) and every argument as plain text (project and status ids by name), with
   `Approve`, `Decline` and, for a write that the server allows, `Allow in this chat`. `Stop` ends the run on whichever
   server runs it.
+- The window edge and the panel show what Ask AI is doing, with an icon and a status line at the top of the panel
+  ("Reading your projects…", "Changing GEN-3…"). While it thinks or reads, a blue light travels around the window edge
+  and along the top of the status line, the icon moves and the text shimmers; while an approved change runs, the same
+  happens in amber, a little faster; the step that runs now has a soft pulsing ring. While a change waits for your
+  approval, everything stops: the edge is violet and steady, the rest of the page dims a little but stays usable, and
+  the tab title starts with "(Approval needed)". With reduced motion nothing moves; the colours stay. The edge and the
+  dim never take clicks, and an earlier chat from the history changes none of them. Colours, sizes and timings are
+  the `--assistant-*` block in `apps/web/src/index.css`; the state comes from the panel's own run state
+  (`apps/web/src/features/assistant/assistantRunState.ts`).
 - Results show as cards, built by the server from the tool's own result (`server/internal/assistant/cards.go`), never
   from the model's text: a task (key, title, status, priority, assignees, due date; the card links to the task), a
   task list (exact counts, rows grouped by project or status, five rows until `Show all`), docs and projects. An
