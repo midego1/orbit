@@ -13,15 +13,14 @@ trap 'rm -f "$log" "$log".*' EXIT
 status=$?
 grep -E '^ *[0-9]+ (pass|fail)$|^Ran [0-9]+ tests' "$log" || true
 
-# "<file>\t<test name>" for every failed test; bun prints the file name before the results of that file
+# the name of every failed test ("<describe> > <test>"); bun prints each one once per file and, on GitHub Actions,
+# once more in a summary at the end
 failures() {
-  awk '/^src\/.*\.test\.tsx?:$/ { file = substr($0, 1, length($0) - 1); next }
-       /^\(fail\) / { name = substr($0, 8); sub(/ \[[0-9.]+m?s\]$/, "", name); print file "\t" name }' "$1"
+  sed -n 's/^(fail) \(.*\) \[[0-9.]*m\{0,1\}s\]$/\1/p; t; s/^(fail) \(.*\)$/\1/p' "$1" | sort -u
 }
 
 grep -v -e '^#' -e '^$' "$known_file" | sort -u > "$log.known"
-failures "$log" | sort -u > "$log.failed"
-cut -f2 "$log.failed" | sort -u > "$log.failed-names"
+failures "$log" > "$log.failed"
 
 if [ "$status" -ne 0 ] && [ ! -s "$log.failed" ]; then
   # bun failed without a failed test (a crash, a syntax error): never pass that
@@ -30,13 +29,13 @@ if [ "$status" -ne 0 ] && [ ! -s "$log.failed" ]; then
   exit 1
 fi
 
-# failures that are not known
-awk -F'\t' 'NR == FNR { known[$0] = 1; next } !($2 in known)' "$log.known" "$log.failed" > "$log.new"
-# known failures that pass now: the list can shrink
-comm -23 "$log.known" "$log.failed-names" > "$log.fixed"
+comm -13 "$log.known" "$log.failed" > "$log.new"
+# known failures that pass in this run; some fail only after other files ran, so remove a line only when it passes
+# in several runs
+comm -23 "$log.known" "$log.failed" > "$log.fixed"
 
 if [ -s "$log.fixed" ]; then
-  echo "::notice::Known web test failures that pass now (remove them from $known_file):"
+  echo "::notice::Known web test failures that passed in this run (remove a line from $known_file once it passes in several runs):"
   sed 's/^/  /' "$log.fixed"
 fi
 
@@ -47,11 +46,21 @@ fi
 
 echo "New web test failures, run again on their own file:"
 sed 's/^/  /' "$log.new"
-mapfile -t files < <(cut -f1 "$log.new" | sort -u)
-(cd apps/web && bun test "${files[@]}") > "$log.again" 2>&1
-failures "$log.again" | sort -u > "$log.again-failed"
-# a new failure that also fails on its own
-awk -F'\t' 'NR == FNR { again[$0] = 1; next } ($0 in again)' "$log.again-failed" "$log.new" > "$log.still"
+# the test file of each new failure, found by the test's own name (the part after the last " > ")
+: > "$log.files"
+: > "$log.unfound"
+while IFS= read -r name; do
+  found=$(grep -rlF --include='*.test.ts' --include='*.test.tsx' -- "${name##* > }" apps/web/src || true)
+  if [ -n "$found" ]; then echo "$found" >> "$log.files"; else echo "$name" >> "$log.unfound"; fi
+done < "$log.new"
+: > "$log.again"
+if [ -s "$log.files" ]; then
+  mapfile -t files < <(sed 's|^apps/web/||' "$log.files" | sort -u)
+  (cd apps/web && bun test "${files[@]}") > "$log.again" 2>&1
+fi
+failures "$log.again" > "$log.again-failed"
+# a new failure that also fails on its own file, or whose file was not found
+{ comm -12 "$log.new" "$log.again-failed"; cat "$log.unfound"; } | sort -u > "$log.still"
 if [ -s "$log.still" ]; then
   grep -v '^\s*at ' "$log.again" | tail -n 120
   echo "::error::New web test failures (not in $known_file):"
