@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# Merges coollabsio/orbit main into a sync branch for magiceverse (.github/workflows/magiceverse-upstream-sync.yml).
+# Merges coollabsio/orbit (its newest release, or main) into a sync branch for magiceverse (.github/workflows/magiceverse-upstream-sync.yml).
 # It runs git only, never code of the merged tree. It never pushes to $BASE and never force-pushes: a new branch
 # starts at $BASE, and an open sync branch ($EXISTING_BRANCH) only moves forward.
 #
 # Environment:
 #   BASE             the deploy branch (default magiceverse)
 #   UPSTREAM_URL     default https://github.com/coollabsio/orbit.git
+#   UPSTREAM_TRACK   release (default): the newest stable upstream release tag vX.Y.Z; main: the tip of
+#                    UPSTREAM_BRANCH
 #   UPSTREAM_BRANCH  default main
 #   EXISTING_BRANCH  the head branch of the open sync pull request, if there is one
 #   REPORT_DIR       where report.md (the pull request or issue text) goes
 #   DRY_RUN=1        do not push (for a local test)
-#   GITHUB_OUTPUT    gets state, branch, sha, upstream_sha, upstream_short, upstream_version, upstream_release
+#   GITHUB_OUTPUT    gets state, branch, sha, upstream_sha, upstream_short, upstream_version, upstream_release,
+#                    upstream_name (the tag, or main)
 #
 # state: up-to-date (nothing to merge), proposed (the open sync branch has it already), merged (pushed),
 # conflict (nothing pushed), push-failed (merged, but the push was refused).
@@ -19,6 +22,7 @@ set -euo pipefail
 base=${BASE:-magiceverse}
 upstream_url=${UPSTREAM_URL:-https://github.com/coollabsio/orbit.git}
 upstream_branch=${UPSTREAM_BRANCH:-main}
+track=${UPSTREAM_TRACK:-release}
 existing=${EXISTING_BRANCH:-}
 report_dir=${REPORT_DIR:?REPORT_DIR is required}
 out=${GITHUB_OUTPUT:-/dev/null}
@@ -32,6 +36,11 @@ output() {
   echo "$1=$2"
 }
 
+case "$track" in
+  release | main) ;;
+  *) echo "UPSTREAM_TRACK must be release or main: $track" >&2; exit 1 ;;
+esac
+
 case "$existing" in
   "" | sync/upstream-*) ;;
   *) echo "EXISTING_BRANCH must be a sync/upstream-* branch: $existing" >&2; exit 1 ;;
@@ -41,9 +50,20 @@ git fetch --quiet --no-tags origin "+refs/heads/$base:refs/remotes/origin/$base"
 # Upstream tags go to a namespace of their own, so they never mix with the tags of this repository.
 git fetch --quiet --no-tags "$upstream_url" "+refs/heads/$upstream_branch:refs/remotes/upstream/$upstream_branch" \
   "+refs/tags/v*:refs/upstream-tags/v*"
-upstream=refs/remotes/upstream/$upstream_branch
+upstream_main=refs/remotes/upstream/$upstream_branch
 origin_base=refs/remotes/origin/$base
-upstream_sha=$(git rev-parse "$upstream")
+if [ "$track" = release ]; then
+  # the highest stable release: vX.Y.Z without a pre-release suffix
+  upstream_name=$(git -c versionsort.suffix=- for-each-ref --sort=-v:refname --format='%(refname:strip=2)' \
+    refs/upstream-tags/ | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
+  [ -n "$upstream_name" ] || { echo "coollabsio/orbit has no vX.Y.Z release tag" >&2; exit 1; }
+  upstream=refs/upstream-tags/$upstream_name
+else
+  upstream_name=$upstream_branch
+  upstream=$upstream_main
+fi
+upstream_sha=$(git rev-parse "$upstream^{commit}")
+upstream=$upstream_sha
 upstream_short=${upstream_sha:0:7}
 upstream_version=$(git show "$upstream:apps/web/package.json" | sed -n 's/^  "version": "\([^"]*\)",$/\1/p' | head -n 1)
 
@@ -59,15 +79,19 @@ output upstream_sha "$upstream_sha"
 output upstream_short "$upstream_short"
 output upstream_version "$upstream_version"
 output upstream_release "${upstream_release:-none}"
+output upstream_name "$upstream_name"
 
 if git merge-base --is-ancestor "$upstream" "$origin_base"; then
-  echo "$base already contains coollabsio/orbit $upstream_branch ($upstream_short)."
+  echo "$base already contains coollabsio/orbit $upstream_name ($upstream_short)."
   output state up-to-date
   exit 0
 fi
 
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+# What to fetch for a merge by hand.
+if [ "$track" = release ]; then fetch_ref="tag $upstream_name"; else fetch_ref=$upstream_branch; fi
 
 # The text of the issue when a merge does not go through.
 conflict_report() {
@@ -88,9 +112,9 @@ conflict_report() {
     echo
     echo '```sh'
     echo "git fetch origin $base"
-    echo "git fetch $upstream_url $upstream_branch"
+    echo "git fetch $upstream_url $fetch_ref"
     echo "git switch -c sync/upstream-manual-$(date -u +%F) origin/$base"
-    echo "git merge --no-ff FETCH_HEAD"
+    echo "git merge --no-ff ${upstream_sha:0:12}"
     echo '```'
   } > "$report"
 }
@@ -130,19 +154,25 @@ else
   git checkout --quiet -B magiceverse-sync "$origin_base"
 fi
 
-merge "$upstream" "Merge coollabsio/orbit $upstream_branch ($upstream_short, $upstream_version) into $base" \
-  "coollabsio/orbit \`$upstream_branch\`"
+merge "$upstream" "Merge coollabsio/orbit $upstream_name ($upstream_short, $upstream_version) into $base" \
+  "coollabsio/orbit \`$upstream_name\`"
 sha=$(git rev-parse HEAD)
 output sha "$sha"
 
 # The pull request text. Commit subjects go in a code block: no @mentions, and no #123 that would link to an issue
 # of this fork.
 {
-  echo "Merges coollabsio/orbit \`$upstream_branch\` at [\`$upstream_short\`]($upstream_web/commit/$upstream_sha) into \`$base\`."
+  echo "Merges coollabsio/orbit \`$upstream_name\` at [\`$upstream_short\`]($upstream_web/commit/$upstream_sha) into \`$base\`."
   echo
+  if [ "$track" = release ]; then
+    ahead=$(git rev-list --count "$upstream..$upstream_main")
+    echo "- Tracking: upstream releases (\`UPSTREAM_TRACK=release\`). Upstream \`$upstream_branch\` is $ahead commits ahead of \`$upstream_name\`."
+  else
+    echo "- Tracking: upstream \`$upstream_branch\` (\`UPSTREAM_TRACK=main\`), not only releases."
+  fi
   echo "- Upstream version (\`apps/web/package.json\`): \`$upstream_version\`"
   if [ -z "$upstream_release" ]; then
-    echo "- Upstream release: none (no \`v*\` tag in upstream \`$upstream_branch\`)"
+    echo "- Upstream release: none (no \`v*\` tag in it)"
   elif [ "$upstream_release" = "$base_release" ]; then
     echo "- Upstream release: no new release. The newest release that \`$base\` and this merge contain is [\`$upstream_release\`]($upstream_web/releases/tag/$upstream_release); this merge adds commits after it."
   else
@@ -199,9 +229,9 @@ fi
   echo
   echo '```sh'
   echo "git fetch origin $base"
-  echo "git fetch $upstream_url $upstream_branch"
+  echo "git fetch $upstream_url $fetch_ref"
   echo "git switch -c sync/upstream-manual-$(date -u +%F) origin/$base"
-  echo "git merge --no-ff FETCH_HEAD"
+  echo "git merge --no-ff ${upstream_sha:0:12}"
   echo '```'
 } > "$report"
 output state push-failed

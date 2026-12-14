@@ -6,7 +6,8 @@ named here.
 
 ## Branches
 
-- **`magiceverse`** is the deploy branch: coollabsio/orbit `main`, merged in (never rebased), plus Ask AI. Every
+- **`magiceverse`** is the deploy branch: coollabsio/orbit (its releases, see below), merged in (never rebased), plus
+  Ask AI. It was created from upstream `main` at `e925d126` (after v0.6.0). Every
   change goes in through a pull request. Merge those pull requests with **Create a merge commit**: a squash or a
   rebase drops upstream's history, and the next sync then conflicts.
 - **`main`** of the fork is an old mirror of upstream. Nothing here reads or writes it.
@@ -47,15 +48,24 @@ changes without a decision.
 `.github/workflows/magiceverse-upstream-sync.yml` runs every day at 04:23 UTC and on demand (Actions → Magiceverse
 upstream sync → Run workflow):
 
-1. It fetches coollabsio/orbit `main`. When `magiceverse` already contains it, it stops.
-2. It merges `main` into a new branch `sync/upstream-<date>` that starts at `magiceverse`. When a sync pull request
+1. It fetches coollabsio/orbit and picks what to merge:
+   - **`release`** (default): the newest stable release tag `vX.Y.Z` (pre-releases such as `v0.7.0-rc.1` are skipped).
+   - **`main`**: the tip of upstream `main`, with everything not released yet.
+
+   The switch is the repository variable `MAGICEVERSE_UPSTREAM_TRACK` (`release` or `main`; Settings → Secrets and
+   variables → Actions → Variables), and a manual run can choose it for that run. When `magiceverse` already contains
+   the chosen commit, it stops.
+
+   `magiceverse` started at upstream `main` after v0.6.0, so in `release` mode the first sync pull request comes with
+   the next upstream release.
+2. It merges it into a new branch `sync/upstream-<date>` that starts at `magiceverse`. When a sync pull request
    is still open, it merges into that branch instead (first `magiceverse`, then upstream), so the pull request
    moves forward. It only ever pushes that branch, with a plain push: never `magiceverse`, never a force push.
 3. It runs the checks of `.github/workflows/magiceverse-checks.yml` on the merge: the Go tests on SQLite and Postgres,
    gofmt, vet, the OpenAPI check, web lint, build and tests, the packages, mobile types and tests, and the amd64
    image with its smoke test.
 4. Checks green: it opens or updates the pull request into `magiceverse` and sets the commit status
-   `magiceverse/upstream-sync`. The text names the upstream commit, its version, the newest upstream release
+   `magiceverse/upstream-sync`. The text names the upstream tag or branch and commit, its version, the newest upstream release
    (`v*` tag) that the merge contains and whether that release is new, the new migrations, any change to upstream's
    workflows, and the upstream commits. Nothing merges by itself: review, then merge it with a merge commit.
 5. A conflict, red checks or a refused push: it opens or updates the issue **Upstream sync needs attention** with
@@ -71,7 +81,7 @@ Limits:
   fork's branches (today `image.yml` and `testflight.yml` run only on `main`).
 - A pull request that `GITHUB_TOKEN` opens starts no workflow: the checks ran in the sync run itself, and the commit
   status links to it.
-- Upstream releases are followed through `main`: the release tag a merge contains is named in the pull request.
+- The pull request names the release tag the merge contains, and in `release` mode how far upstream `main` is ahead.
 
 ## Runners
 
