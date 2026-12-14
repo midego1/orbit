@@ -1,6 +1,6 @@
 // A stand-in for the Anthropic Messages API, for tests of Ask AI's API (Settings → AI, and runs from an AG-UI
 // client) without a real key or model.
-// Run: bun scripts/assistant-fake-model.ts [port]   (listens on 127.0.0.1 only)
+// Run: bun scripts/assistant-fake-model.ts [port] [pause in ms before each answer]   (listens on 127.0.0.1 only)
 // Then start a development server with ORBIT_ENV=development ORBIT_DEV_AI_ANTHROPIC_BASE_URL=http://127.0.0.1:<port>
 // (the server ignores the base URL outside development) and save any key that starts with sk-ant- in Settings → AI;
 // the key sk-ant-fake-invalid-key is refused, to test that path.
@@ -18,6 +18,8 @@
 //   a message with "@" mentions: the names Orbit resolved for them; anything else: an echo.
 
 const port = Number(process.argv[2] ?? 18_960)
+/** Optional pause before each answer (ms), so a screenshot can catch Ask AI while it thinks. */
+const pause = Number(process.argv[3] ?? 0)
 
 type Block = { type: string; text?: string; content?: string; tool_use_id?: string; name?: string; id?: string; input?: unknown }
 type Message = { role: string; content: string | Block[] }
@@ -179,6 +181,7 @@ Bun.serve({
     }
     if (url.pathname === '/v1/messages' && request.method === 'POST') {
       const body = (await request.json()) as { messages: Message[] }
+      if (pause > 0) await Bun.sleep(pause)
       return answer(body.messages)
     }
     return new Response('not found', { status: 404 })
