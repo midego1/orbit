@@ -1,13 +1,14 @@
 import { expect, test } from 'bun:test'
 import { ApiProblem } from '@orbit/api/problem'
 
-import { aiFailure, type AssistantSettings, formatCost, keyLine, MAX_DAILY_TOKEN_CAP, parseDailyCap, providerTexts, settingsChange, testResult } from './ai-api'
+import { aiFailure, type AssistantSettings, chatModelsToSave, formatCost, keyLine, MAX_DAILY_TOKEN_CAP, parseDailyCap, providerTexts, settingsChange, testResult } from './ai-api'
 
 const usage = { total: { requests: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 }, estimated_cost_usd: 0, unpriced_requests: 0 }
 const settings = (fields: Partial<AssistantSettings> = {}): AssistantSettings => ({
   provider: 'anthropic',
   model: 'claude-sonnet-5-5',
   models: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'],
+  allowed_models: ['claude-sonnet-5-5'],
   key: { set: false, last4: null, source: null },
   app_key: true,
   gateway: false,
@@ -30,6 +31,14 @@ test('the daily limit is a whole number up to the maximum, which a typed key lif
 test('a save sends the limit only when it changed, and the key only when one was typed', () => {
   expect(settingsChange(settings(), 'claude-opus-5-5', 2_000_000, '')).toEqual({ model: 'claude-opus-5-5' })
   expect(settingsChange(settings(), 'claude-sonnet-5-5', 100, 'sk-ant-x')).toEqual({ model: 'claude-sonnet-5-5', dailyTokenCap: 100, apiKey: 'sk-ant-x' })
+})
+
+test('a save sends the models members may pick per chat, without the workspace model or repeats', () => {
+  expect(chatModelsToSave(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-opus-5-5'], 'claude-sonnet-5-5')).toEqual(['claude-opus-5-5'])
+  expect(chatModelsToSave(['claude-opus-5-5'], 'claude-opus-5-5')).toEqual([])
+  expect(settingsChange(settings(), 'claude-sonnet-5-5', 2_000_000, '', ['claude-haiku-5-5'])).toEqual({ model: 'claude-sonnet-5-5', allowedModels: ['claude-haiku-5-5'] })
+  // an emptied list is sent, so the server clears it
+  expect(settingsChange(settings(), 'claude-sonnet-5-5', 2_000_000, '', [])).toEqual({ model: 'claude-sonnet-5-5', allowedModels: [] })
 })
 
 test('the key line says which key Ask AI uses', () => {

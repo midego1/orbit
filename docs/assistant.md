@@ -55,6 +55,15 @@ endpoint described below.
 
 - A workspace owner or admin opens **Settings → AI**, pastes an Anthropic API key, taps **Test** and **Save**, and
   picks a model (Claude Sonnet 5.5 by default, Opus 5.5 or Haiku 5.5).
+- **Models per chat:** the admin can also tick other models that members may pick per chat (column
+  `workspace_ai_settings.allowed_models`; none by default, so every chat uses the workspace's model). A member picks
+  one with the model menu in the panel's header; the server stores the pick on the conversation
+  (`assistant_conversations.model`) only when it is on the list, and every run checks it again. When an admin takes
+  a model off the list, the chat's next run uses the workspace's model, clears the pick and tells the member once
+  (AG-UI `CUSTOM` event `orbit.model_fallback`). The daily limit and the usage count every model the same way, per
+  model. Only the three offered model ids (`claude-sonnet-5-5`, `claude-opus-5-5`, `claude-haiku-5-5`) can be
+  picked or allowed, and they reach the provider unchanged, so behind a gateway these are the model names LiteLLM
+  must serve.
 - The key is sealed with the app key (`ORBIT_APP_KEY`) for that workspace only and is never shown again: the page
   shows its last four characters. Without an app key the server refuses to store a key.
 - `ORBIT_AI_ANTHROPIC_KEY` (or `ORBIT_AI_ANTHROPIC_KEY_FILE`) is optional and used only by workspaces **without a key
@@ -110,8 +119,8 @@ route needs a signed-in member of the workspace; guests and strangers get 404. T
 
 | Route | What it does |
 |---|---|
-| `GET /settings`, `PUT /settings`, `DELETE /settings/key`, `POST /settings/test` | The key, model and daily limit, with today's and the last 30 days' usage. |
-| `GET /conversation` | The member's current conversation (its AG-UI messages and the approval that waits, if any) and the setup state (`ready`, `no_key`, `no_app_key`). `null` when the open one was not used for 6 hours: the panel then starts a new chat. |
+| `GET /settings`, `PUT /settings`, `DELETE /settings/key`, `POST /settings/test` | The key, model, the models members may pick per chat (`allowed_models`: the workspace's model first) and daily limit, with today's and the last 30 days' usage. `PUT` takes `allowed_models` (the other models; absent or null keeps them). |
+| `GET /conversation` | The member's current conversation (its AG-UI messages, the approval that waits, if any, and the `model` its next run uses), the models the member may pick (`models`) and the setup state (`ready`, `no_key`, `no_app_key`). `null` when the open one was not used for 6 hours: the panel then starts a new chat. |
 | `POST /conversations` | A new conversation; the open one moves to the history (an empty one is deleted). 409 while a run works on one of the member's conversations. |
 | `GET /conversations` | The member's own conversations with messages, newest use first: `{conversations: [{id, title, message_count, active, created_at, updated_at}], next_cursor}`. `?limit=` (1–100, default 50) and `?before=<next_cursor>`. |
 | `GET /conversations/{conversation_id}` | One of them with its AG-UI messages; an archived one never carries an approval. |
@@ -120,6 +129,7 @@ route needs a signed-in member of the workspace; guests and strangers get 404. T
 | `POST /conversations/{conversation_id}/continue` | Makes it the open conversation again; the open one moves to the history. What waited in either for approval expires, and their `Allow in this chat` ends. 409 while a run works. |
 | `POST /run` | One AG-UI run, answered with server-sent events. |
 | `POST /conversations/{conversation_id}/stop` | Stops the conversation's run, on whichever server runs it. |
+| `PUT /conversations/{conversation_id}/model` | Picks the model of the member's open chat: `{"model": …}`, one of the allowed models (422 `model_not_allowed`), or `null` for the workspace's model. An earlier chat answers 404 `conversation_gone`. |
 
 A run takes an AG-UI `RunAgentInput`. `threadId` is the conversation id and `runId` is chosen by the client. The server
 never trusts the client's transcript: it reads only the last user message of `messages` (at most 8,000 characters),
@@ -128,7 +138,9 @@ describes it to the model when every segment looks like an id or a route name), 
 from asking the client to open pages).
 
 The events are AG-UI 1.0: `RUN_STARTED`, the `TEXT_MESSAGE_*` events of the answer, `TOOL_CALL_START`/`ARGS`/`END`
-and `TOOL_CALL_RESULT` for each tool call, then `RUN_FINISHED` or `RUN_ERROR`. A tool call named `navigate` with
+and `TOOL_CALL_RESULT` for each tool call, then `RUN_FINISHED` or `RUN_ERROR`. Right after `RUN_STARTED`, a `CUSTOM`
+event `orbit.model_fallback` (`{"model", "previous"}`) says that the chat's model is no longer allowed and the run uses
+the workspace's model. A tool call named `navigate` with
 `{"url": …, "opened": …}` asks the client to open a page of this app (a same-origin path with the workspace). The
 result of `get_task`, `list_tasks`, `create_task`, `update_task`, `list_projects`, `list_docs`, `search_docs` and
 `get_doc` may carry a `card` (kind `task`, `tasks`, `projects` or `docs`); a message that made changes ends with a

@@ -24,7 +24,8 @@ function serve(status: unknown, run?: (body: Record<string, unknown>) => Respons
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     const path = new URL(url, 'http://orbit.test').pathname
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET')
-    const body = typeof init?.body === 'string' ? init.body : ''
+    // the generated client sends a Request with its body; AG-UI sends the body in init
+    const body = typeof init?.body === 'string' ? init.body : input instanceof Request && method !== 'GET' ? await input.clone().text() : ''
     requests.push({ path, method, body, signal: init?.signal })
     if (path.endsWith('/conversation')) return Response.json(status)
     if (path.endsWith('/run') && run) return run(JSON.parse(body) as Record<string, unknown>)
@@ -77,7 +78,7 @@ function renderPanel(role: WorkspaceRole = 'owner') {
 }
 
 function ready(messages: unknown[] = []) {
-  return { conversation: { id: 'conv-1', busy: false, expires_at: '2099-01-01T00:00:00.000Z', messages }, setup: 'ready', can_manage: true, model: 'claude-sonnet-5-5' }
+  return { conversation: { id: 'conv-1', busy: false, expires_at: '2099-01-01T00:00:00.000Z', messages, model: 'claude-sonnet-5-5' }, setup: 'ready', can_manage: true, model: 'claude-sonnet-5-5', models: ['claude-sonnet-5-5'] }
 }
 
 /** A conversation whose last step waits for approval, as the server stores it (a reload shows the same card). */
@@ -315,6 +316,7 @@ function earlierChat(active = false) {
     created_at: '2026-12-01T10:00:00.000Z',
     updated_at: '2026-12-01T10:05:00.000Z',
     expires_at: '2099-01-01T00:00:00.000Z',
+    model: 'claude-sonnet-5-5',
     messages: [
       { id: 'user-0', role: 'user', content: 'Plan the launch' },
       {
@@ -380,4 +382,54 @@ test('Back leaves the history for the open chat, which kept its messages', async
   expect(view.queryByRole('list', { name: 'Earlier chats' })).toBeNull()
   expect(view.getByText('Hello there')).toBeTruthy()
   expect(view.getByLabelText('Message Ask AI')).toBeTruthy()
+})
+
+const sonnet = 'claude-sonnet-5-5'
+const opus = 'claude-opus-5-5'
+
+test('with more than one allowed model, the header menu picks the chat model on the server', async () => {
+  const status = { ...ready(), models: [sonnet, opus] }
+  const requests = serve(status, undefined, (path, method) =>
+    path.endsWith('/conversations/conv-1/model') && method === 'PUT' ? Response.json({ model: opus, models: [sonnet, opus] }) : undefined,
+  )
+  const view = renderPanel()
+  fireEvent.click(await view.findByRole('button', { name: 'Model: Sonnet 5.5' }))
+  const items = await view.findAllByRole('menuitemradio')
+  expect(items.map((item) => item.textContent)).toEqual(['Sonnet 5.5', 'Opus 5.5'])
+  fireEvent.click(items[1]!)
+  await waitFor(() => expect(requests.filter((request) => request.path.endsWith('/model')).map((request) => [request.method, request.body])).toEqual([['PUT', JSON.stringify({ model: opus })]]))
+  expect(await view.findByRole('button', { name: 'Model: Opus 5.5' })).toBeTruthy()
+})
+
+test('with one allowed model, the header only names it', async () => {
+  serve(ready())
+  const view = renderPanel()
+  const label = await view.findByRole('button', { name: 'Model: Sonnet 5.5' })
+  expect(label.getAttribute('aria-haspopup')).toBeNull()
+})
+
+test('when an admin took the chat model off the list, the run says so and the header follows', async () => {
+  const status = { ...ready(), models: [sonnet, opus] }
+  status.conversation.model = opus
+  serve(status, () => {
+    // the server went back to the workspace's model and cleared the pick
+    status.conversation.model = sonnet
+    status.models = [sonnet]
+    return sse(started, { type: 'CUSTOM', name: 'orbit.model_fallback', value: { model: sonnet, previous: opus } }, finished)
+  })
+  const view = renderPanel()
+  expect(await view.findByRole('button', { name: 'Model: Opus 5.5' })).toBeTruthy()
+  await sendMessage(view, 'hello')
+  expect(await view.findByRole('button', { name: 'Model: Sonnet 5.5' })).toBeTruthy()
+  expect(view.queryByRole('button', { name: 'Model: Opus 5.5' })).toBeNull()
+})
+
+test('an earlier chat shows no model menu', async () => {
+  serve(ready(), undefined, historyServer([]))
+  const view = renderPanel()
+  fireEvent.click(await view.findByRole('button', { name: 'Chat history' }))
+  fireEvent.click(await view.findByRole('button', { name: /^Launch plan/ }))
+  const earlier = within(await view.findByRole('region', { name: 'Ask AI: Launch plan' }))
+  await earlier.findByText('Plan the launch')
+  expect(earlier.queryByTestId('ask-ai-model')).toBeNull()
 })
