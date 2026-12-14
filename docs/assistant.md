@@ -47,6 +47,26 @@ endpoint described below.
   conversation named that task; other keys, and keys in code, stay text.
 - `Follow along` (on by default, saved per browser): a page step moves the page there, unless you are typing in a
   field outside the panel or another modal is open. Off, the panel shows a link instead.
+- Suggestions: an empty chat offers three or four prompts that fit the page in view (a task: "Summarize this task",
+  "What is blocking this?", "Draft next steps as sub-issues"; a task list: "Summarize open tasks", "What is
+  overdue?", "Plan this week"; a doc: "Summarize this doc", "Turn this into tasks"; other pages a general set). After
+  an answer a small row of them sits above the field. They come from the page's path only
+  (`apps/web/src/features/assistant/composer.ts`); a click sends the prompt, or fills the field when the prompt ends
+  open ("Create a task: ").
+- Commands: "/" at the start of the field opens a menu (↑/↓, Enter or Tab, Esc; the full prompt shows on hover).
+  `/summarize` (this page), `/plan` (this week) and `/standup` (what changed since yesterday) write a plain prompt
+  into the field, which you can still edit; text after a typed command is added to it. `/new` starts a new chat.
+  `/model` (only when the workspace allows more than one model) lists the allowed models, and `/model haiku` picks one
+  at once, like the model menu; it is not sent to the model. A command is only text: it runs like any other message,
+  with the same approvals.
+- Mentions: "@" opens a picker of people, tasks, projects and docs (the app's own searches). A pick writes `@ENG-12`
+  (a task's key, otherwise the name) into the message and shows as a chip above the field. The message sends only
+  each mention's kind and id (context entry `mentions`, at most 10, only those still named in the text). The server
+  reads each one again through the same tools as the model, as the member (`server/internal/assistant/mentions.go`):
+  an id they cannot see, or that does not exist, is dropped. The model gets Orbit's own names and ids
+  (`task "ENG-12" "Fix login" (task id …)`), marked as untrusted data; a name the client sent is never used. The
+  reads run before the first model step, are not counted as steps, and stop with `Stop`; after 10 seconds the
+  message goes without its mentions. The sent message shows its mentions as chips, as plain text.
 - Answers are markdown, but they load no image from another origin (it shows as text with its address), show the
   full address of every outside link and draw no Mermaid diagram: an image or a diagram could carry data out in its
   URL.
@@ -57,7 +77,7 @@ endpoint described below.
   picks a model (Claude Sonnet 5.5 by default, Opus 5.5 or Haiku 5.5).
 - **Models per chat:** the admin can also tick other models that members may pick per chat (column
   `workspace_ai_settings.allowed_models`; none by default, so every chat uses the workspace's model). A member picks
-  one with the model menu in the panel's header; the server stores the pick on the conversation
+  one with the model menu in the panel's header or `/model`; the server stores the pick on the conversation
   (`assistant_conversations.model`) only when it is on the list, and every run checks it again. When an admin takes
   a model off the list, the chat's next run uses the workspace's model, clears the pick and tells the member once
   (AG-UI `CUSTOM` event `orbit.model_fallback`). The daily limit and the usage count every model the same way, per
@@ -133,9 +153,10 @@ route needs a signed-in member of the workspace; guests and strangers get 404. T
 
 A run takes an AG-UI `RunAgentInput`. `threadId` is the conversation id and `runId` is chosen by the client. The server
 never trusts the client's transcript: it reads only the last user message of `messages` (at most 8,000 characters),
-or the answer in `resume`. Two optional `context` entries are read: `page`, the path the member has open (the server
-describes it to the model when every segment looks like an id or a route name), and `followAlong` (`off` stops the run
-from asking the client to open pages).
+or the answer in `resume`. Three optional `context` entries are read: `page`, the path the member has open (the server
+describes it to the model when every segment looks like an id or a route name), `followAlong` (`off` stops the run
+from asking the client to open pages), and `mentions`, a JSON array of `{"kind", "id", "token"}` (kind `task`,
+`project`, `doc` or `person`; `token` is the `@` text in the message, used only to show the chip after a reload).
 
 The events are AG-UI 1.0: `RUN_STARTED`, the `TEXT_MESSAGE_*` events of the answer, `TOOL_CALL_START`/`ARGS`/`END`
 and `TOOL_CALL_RESULT` for each tool call, then `RUN_FINISHED` or `RUN_ERROR`. Right after `RUN_STARTED`, a `CUSTOM`

@@ -15,7 +15,7 @@
 // - "move GEN-2 to In Progress": get_task, list_task_statuses, then update_task (an approval with before → after);
 //   "… with estimate 5" adds an argument the preview has no line for, which the card keeps visible; "… and detach it"
 //   also sends parent_task_id and recurrence as null (fields it clears, which the card shows as cleared);
-//   anything else: an echo.
+//   a message with "@" mentions: the names Orbit resolved for them; anything else: an echo.
 
 const port = Number(process.argv[2] ?? 18_960)
 
@@ -76,7 +76,12 @@ function lastResult(messages: Message[], tool: string): unknown {
 
 function answer(messages: Message[]): Response {
   const userTexts = messages.filter((m) => m.role === 'user').flatMap((m) => (typeof m.content === 'string' ? [m.content] : m.content.filter((b) => b.type === 'text').map((b) => b.text ?? '')))
-  const asked = userTexts.filter((text) => !text.startsWith('<page-context>') && !text.startsWith('(Automatic check')).pop() ?? ''
+  const asked = userTexts.filter((text) => !text.startsWith('<page-context>') && !text.startsWith('<mentions>') && !text.startsWith('(Automatic check')).pop() ?? ''
+  // the items the last message named with "@", as Orbit resolved them (one "- kind …" line each)
+  const lastUser = [...messages].reverse().find((m) => m.role === 'user' && typeof m.content !== 'string' && m.content.some((b) => b.type === 'text'))
+  const mentioned = (typeof lastUser?.content === 'string' ? [] : (lastUser?.content ?? []))
+    .filter((b) => b.type === 'text' && b.text?.startsWith('<mentions>'))
+    .flatMap((b) => (b.text ?? '').split('\n').filter((line) => line.startsWith('- ')))
   const last = messages[messages.length - 1]
   const results = typeof last.content === 'string' ? [] : last.content.filter((b) => b.type === 'tool_result')
   const previous = messages[messages.length - 2]
@@ -156,6 +161,7 @@ function answer(messages: Message[]): Response {
   if (task) return call('get_task', { task_id: task[1].toUpperCase() })
   if (/\btasks\b/i.test(asked)) return call('list_tasks', { limit: 100 }, 'Let me look up your tasks.')
   if (/projects/i.test(asked)) return call('list_projects', {})
+  if (mentioned.length) return say(`Orbit looked up what you mentioned:\n\n${mentioned.map((line) => `- ${line.slice(2).replace(/\s*\((\w+) id [^)]*\)$/, '')}`).join('\n')}`)
   return say(`You said: ${asked}`)
 }
 
