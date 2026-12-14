@@ -14,6 +14,7 @@ import (
 	"github.com/coollabsio/orbit/server/internal/platform/db"
 	"github.com/coollabsio/orbit/server/internal/platform/id"
 	"github.com/coollabsio/orbit/server/internal/platform/password"
+	"github.com/coollabsio/orbit/server/internal/platform/timestamp"
 	"github.com/coollabsio/orbit/server/internal/session"
 	"github.com/coollabsio/orbit/server/internal/testdb"
 	"github.com/coollabsio/orbit/server/internal/workspaces"
@@ -745,7 +746,7 @@ func TestAnAccountOwnsAtMostTheInstanceLimitOfWorkspaces(t *testing.T) {
 }
 
 // The API token routes are another package's: the token row is made in SQL. Removing the member revokes it, and a
-// new membership of the same person does not bring it back.
+// new membership of the same person does not bring it back. Their Ask AI conversations (private to them) go too.
 func TestRemovingAMemberRevokesTheirOwnAPITokens(t *testing.T) {
 	testdb.EachBackendNamed(t, "go_d2_", func(t *testing.T, database *db.Database) {
 		e := newEnv(t, database)
@@ -758,12 +759,18 @@ func TestRemovingAMemberRevokesTheirOwnAPITokens(t *testing.T) {
 		e.exec("INSERT INTO api_tokens (id, workspace_id, name, token_hash, token_prefix, scopes, created_by, "+
 			"created_at, project_id) VALUES ($1, $2, 'Script', $3, 'orb_', 'tasks:read', $4, 1, $5)",
 			tokenID, e.workspace, hash, admin.userID, projectID)
+		e.exec("INSERT INTO assistant_conversations (id, workspace_id, user_id, state_json, created_at, updated_at, "+
+			"expires_at, message_count, active) VALUES ($1, $2, $3, '{}', 1, 1, $4, 2, 1)",
+			id.New(), e.workspace, admin.userID, timestamp.Now().Int64()+60_000)
 		if removed := e.owner.do("DELETE", e.base+"/members/"+membership.String()+"?expected_version=0", nil); removed.status != http.StatusNoContent {
 			t.Fatalf("remove: %d %s", removed.status, removed.raw)
 		}
 		e.addMember(admin.userID, "admin")
 		if live := e.count("SELECT COUNT(*) FROM api_tokens WHERE id = $1 AND revoked_at IS NULL", tokenID); live != 0 {
 			t.Fatal("the removed member's token is still live")
+		}
+		if kept := e.count("SELECT COUNT(*) FROM assistant_conversations WHERE user_id = $1", admin.userID); kept != 0 {
+			t.Fatal("the removed member's Ask AI conversations are kept")
 		}
 	})
 }

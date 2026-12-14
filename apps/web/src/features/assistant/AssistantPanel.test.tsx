@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import type { WorkspaceRole } from '@orbit/api/generated/types.gen'
 import { WorkspaceContext } from '@/features/workspaces/workspaceContext'
@@ -16,8 +16,9 @@ afterEach(() => {
 
 type Request = { path: string; method: string; body: string; signal?: AbortSignal | null }
 
-/** The server: the conversation (GET …/conversation), runs (POST …/run, answered by `run`), and empty lists. */
-function serve(status: unknown, run?: (body: Record<string, unknown>) => Response) {
+/** The server: the conversation (GET …/conversation), runs (POST …/run, answered by `run`), the history (answered by
+ * `history`), and empty lists. */
+function serve(status: unknown, run?: (body: Record<string, unknown>) => Response, history?: (path: string, method: string) => Response | undefined) {
   const requests: Request[] = []
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -28,6 +29,8 @@ function serve(status: unknown, run?: (body: Record<string, unknown>) => Respons
     if (path.endsWith('/conversation')) return Response.json(status)
     if (path.endsWith('/run') && run) return run(JSON.parse(body) as Record<string, unknown>)
     if (path.endsWith('/stop')) return new Response(null, { status: 204 })
+    const answer = history?.(path, method)
+    if (answer) return answer
     // projects and statuses, for the names on approval cards
     return Response.json([])
   }) as typeof fetch
@@ -299,4 +302,82 @@ test('a task list result shows its card, and a task key it named becomes a chip 
   expect(chip.getAttribute('href')).toBe('/tasks/t1?workspace=w1')
   // a key no card named stays text
   expect(view.container.querySelectorAll('[data-slot="task-chip"]').length).toBe(1)
+})
+
+/** An earlier chat as the server opens it: archived, with a step that waited when the member switched away. */
+function earlierChat(active = false) {
+  return {
+    id: 'conv-0',
+    title: 'Launch plan',
+    active,
+    busy: false,
+    message_count: 2,
+    created_at: '2026-12-01T10:00:00.000Z',
+    updated_at: '2026-12-01T10:05:00.000Z',
+    expires_at: '2099-01-01T00:00:00.000Z',
+    messages: [
+      { id: 'user-0', role: 'user', content: 'Plan the launch' },
+      {
+        id: 'msg-0',
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'toolu_0', type: 'function', function: { name: 'create_task', arguments: JSON.stringify({ title: 'Ship it' }) } }],
+        // the server never sends an archived chat's interrupt; the panel must not offer it either
+        metadata: { custom: { agui: { interrupts: [{ id: 'approve:toolu_0', reason: 'tool_call', toolCallId: 'toolu_0', message: 'create_task?', metadata: { tool: 'create_task', risk: 'write' } }] } } },
+      },
+    ],
+  }
+}
+
+function historyServer(requests: { path: string; method: string }[]) {
+  return (path: string, method: string) => {
+    if (path.endsWith('/assistant/conversations') && method === 'GET') {
+      const summary = (chat: ReturnType<typeof earlierChat>) => ({ id: chat.id, title: chat.title, message_count: 2, active: chat.active, created_at: chat.created_at, updated_at: chat.updated_at })
+      return Response.json({ conversations: [summary({ ...earlierChat(true), id: 'conv-1', title: 'Hello there' }), summary(earlierChat())], next_cursor: null })
+    }
+    if (path.endsWith('/conversations/conv-0') && method === 'GET') return Response.json({ conversation: earlierChat() })
+    if (path.endsWith('/conversations/conv-0/continue') && method === 'POST') {
+      requests.push({ path, method })
+      return Response.json({ conversation: { ...earlierChat(true), messages: earlierChat().messages.slice(0, 1) } })
+    }
+    return undefined
+  }
+}
+
+test('the history opens an earlier chat read-only, and Continue makes it the open chat', async () => {
+  const continued: { path: string; method: string }[] = []
+  serve(ready([{ id: 'user-1', role: 'user', content: 'Hello there' }]), undefined, historyServer(continued))
+  const view = renderPanel()
+  fireEvent.click(await view.findByRole('button', { name: 'Chat history' }))
+  const list = await view.findByRole('list', { name: 'Earlier chats' })
+  expect(list.textContent).toContain('Current chat')
+  fireEvent.click(view.getByRole('button', { name: /^Launch plan/ }))
+
+  // read-only: its title, its messages, Continue, and no field, Approve or Decline (the open chat waits hidden)
+  const earlier = within(await view.findByRole('region', { name: 'Ask AI: Launch plan' }))
+  expect(earlier.getByRole('heading', { name: 'Launch plan' })).toBeTruthy()
+  expect(await earlier.findByText('Plan the launch')).toBeTruthy()
+  expect(earlier.getByRole('button', { name: 'Continue this chat' })).toBeTruthy()
+  expect(earlier.queryByLabelText('Message Ask AI')).toBeNull()
+  expect(earlier.queryByRole('button', { name: 'Approve' })).toBeNull()
+  expect(earlier.queryByRole('button', { name: 'Decline' })).toBeNull()
+  expect(view.queryByRole('region', { name: 'Ask AI' })).toBeNull()
+
+  fireEvent.click(view.getByRole('button', { name: 'Continue this chat' }))
+  await waitFor(() => expect(continued.map((request) => request.method)).toEqual(['POST']))
+  // the continued chat is the open one: the field is back, with its messages
+  expect(await view.findByLabelText('Message Ask AI')).toBeTruthy()
+  expect(view.getByText('Plan the launch')).toBeTruthy()
+  expect(view.queryByRole('button', { name: 'Continue this chat' })).toBeNull()
+})
+
+test('Back leaves the history for the open chat, which kept its messages', async () => {
+  serve(ready([{ id: 'user-1', role: 'user', content: 'Hello there' }]), undefined, historyServer([]))
+  const view = renderPanel()
+  fireEvent.click(await view.findByRole('button', { name: 'Chat history' }))
+  await view.findByRole('list', { name: 'Earlier chats' })
+  fireEvent.click(view.getByRole('button', { name: 'Back to the chat' }))
+  expect(view.queryByRole('list', { name: 'Earlier chats' })).toBeNull()
+  expect(view.getByText('Hello there')).toBeTruthy()
+  expect(view.getByLabelText('Message Ask AI')).toBeTruthy()
 })

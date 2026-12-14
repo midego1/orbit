@@ -369,6 +369,11 @@ func (s *Store) removeMember(ctx context.Context, workspaceID, membershipID, act
 		membershipID, workspaceID, int64(expectedVersion)); err != nil {
 		return err
 	}
+	// Their Ask AI conversations are private to them: they go too, so a rejoin does not bring them back.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM assistant_conversations WHERE workspace_id = $1 AND user_id = $2",
+		workspaceID, target.userID); err != nil {
+		return err
+	}
 	// A removed member's own credentials end here. Service-account tokens belong to the workspace and stay.
 	if _, err := tx.ExecContext(ctx, "UPDATE api_tokens SET revoked_at = $1 WHERE workspace_id = $2 AND created_by = $3 "+
 		"AND service_account_id IS NULL AND revoked_at IS NULL", now, workspaceID, target.userID); err != nil {
