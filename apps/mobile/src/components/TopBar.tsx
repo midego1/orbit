@@ -66,6 +66,16 @@ export function TopBar() {
         {guest ? null : (
           <Pressable
             accessibilityRole="link"
+            accessibilityLabel="Ask AI"
+            onPress={() => router.push({ pathname: '/assistant', params: { from: pathname } })}
+            className="size-9 items-center justify-center rounded-lg active:bg-muted"
+          >
+            <Icon name="sparkles" size={20} color={colors.mutedForeground} />
+          </Pressable>
+        )}
+        {guest ? null : (
+          <Pressable
+            accessibilityRole="link"
             accessibilityLabel={unread ? 'Activity, unread' : 'Activity'}
             accessibilityState={{ selected: onActivity }}
             onPress={() => router.navigate('/activity')}

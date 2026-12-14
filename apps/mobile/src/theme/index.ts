@@ -39,6 +39,12 @@ export const cssColors = { black: '#000000', white: '#ffffff' } as const
 
 /** Tailwind green-500, amber-500 and red-500: the web `StatusMark` draws presence with these in both themes. */
 export const presenceColors = { online: '#00c950', idle: '#fe9a00', dnd: '#fb2c36' } as const
+/** Ask AI's working states (the web's `--assistant-*` in index.css, per scheme): thinking or reading, changing, waiting
+    for approval; and the amber of a change that touches existing data (`text-amber-700`, `dark:text-amber-400`). */
+export const assistantColors: Record<'light' | 'dark', { thinking: string; changing: string; waiting: string; warning: string }> = {
+  light: { thinking: '#2b7fff', changing: '#e17100', waiting: '#7f22fe', warning: '#bb4d00' },
+  dark: { thinking: '#8ec5ff', changing: '#ffb900', waiting: '#a684ff', warning: '#ffb900' },
+}
 /** A starred conversation's star (the web's `fill-[#fcd452]` in the mail list and thread). */
 export const starColor = '#fcd452'
 
