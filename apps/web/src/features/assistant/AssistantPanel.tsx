@@ -601,8 +601,9 @@ function Thread({ chatModels, onClose, onNewChat, onHistory, earlier, setMention
             </ThreadPrimitive.Empty>
             <ol className="flex flex-col gap-3 py-4" aria-live="polite">
               <ThreadPrimitive.Messages>{({ message }) => <Message role={message.role} />}</ThreadPrimitive.Messages>
+              {/* seen, not read out: the status line below already announces "Thinking…" */}
               {thinking && !empty ? (
-                <li className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
+                <li aria-hidden="true" data-assistant-thinking className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
                   <Spinner role="presentation" aria-hidden aria-label={undefined} className="size-3.5" />
                   Thinking…
                 </li>

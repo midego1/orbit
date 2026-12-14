@@ -908,7 +908,6 @@ html .bn-mobile-formatting-toolbar {
   width: 150vmax;
   height: 150vmax;
   transform: translate(-50%, -50%);
-  will-change: transform;
   background: repeating-conic-gradient(
     from 0deg at 50% 50%,
     var(--assistant-edge-rest) 0deg,
@@ -927,9 +926,11 @@ html .bn-mobile-formatting-toolbar {
   [data-assistant-edge-layer='changing']::before {
     animation: assistant-edge-orbit var(--assistant-orbit-changing) linear infinite paused;
   }
+  /* a layer of its own only while it runs: two window-sized layers are not kept while nothing moves */
   [data-assistant-edge][data-motion='orbit'][data-assistant-state='thinking'] [data-assistant-edge-layer='thinking']::before,
   [data-assistant-edge][data-motion='orbit'][data-assistant-state='changing'] [data-assistant-edge-layer='changing']::before {
     animation-play-state: running;
+    will-change: transform;
   }
 }
 @media (prefers-reduced-motion: reduce) {
