@@ -149,7 +149,7 @@ test('a finished run reads the chat again without an error, and the stored copy 
   expect(texts(result.current.thread)).toEqual(['What is assigned to me?', 'Two tasks.'])
 })
 
-test('a chat the server still runs without a stream here shows as running and is read again until it ends', () => {
+test('a chat the server still runs without a stream here shows as running and is read again until it ends', async () => {
   jest.useFakeTimers()
   try {
     const { invalidated, wrapper } = setup()
@@ -157,6 +157,7 @@ test('a chat the server still runs without a stream here shows as running and is
     expect(result.current.thread.running).toBe(true)
     expect(result.current.run.state).toBe('thinking')
     act(() => jest.advanceTimersByTime(BUSY_POLL_MS))
+    await act(async () => await Promise.resolve())
     expect(invalidated).toEqual([assistantKeys.status('w1')])
     rerender({ stored: conversation([asked, answered, waiting], { updated_at: '2026-12-14T10:02:00Z' }) })
     expect(result.current.thread.running).toBe(false)
@@ -213,4 +214,46 @@ test('a message with mentions sends their kinds and ids, and shows them as chips
     { kind: 'task', token: 'ENG-1' },
     { kind: 'person', token: 'Ada' },
   ])
+})
+
+test('a busy chat is read every few seconds even when a read brings nothing new, until the run waits', async () => {
+  jest.useFakeTimers()
+  try {
+    const { queryClient, wrapper } = setup()
+    // the server answers the same busy chat (between two of its saves) until the run waits for an approval
+    const busyChat = conversation([asked], { busy: true })
+    server.status = { conversation: busyChat, setup: 'ready', can_manage: true, model: 'claude-sonnet-5-5', models: ['claude-sonnet-5-5'] }
+    queryClient.setQueryData(assistantKeys.status('w1'), server.status)
+    const reads = () => server.requests.filter((request) => request === 'GET /api/v1/workspaces/w1/assistant/conversation').length
+    // what a read answers is settled by its fetch (promises), not by timers
+    const settle = async () => {
+      for (let i = 0; i < 50; i++) await act(async () => await Promise.resolve())
+    }
+    const { result } = renderHook(
+      () => {
+        const status = useAssistantStatus()
+        return useAssistantChat(status.data!.conversation!, '/')
+      },
+      { wrapper },
+    )
+    await settle()
+    const start = reads()
+    for (const round of [1, 2, 3]) {
+      act(() => jest.advanceTimersByTime(BUSY_POLL_MS))
+      await settle()
+      expect(reads()).toBe(start + round)
+      expect(result.current.thread.running).toBe(true)
+    }
+    server.status = { ...server.status, conversation: conversation([asked, answered, waiting], { updated_at: '2026-12-14T10:02:00Z' }) }
+    act(() => jest.advanceTimersByTime(BUSY_POLL_MS))
+    await settle()
+    expect(result.current.thread.running).toBe(false)
+    expect(result.current.thread.interrupt?.toolCallId).toBe('call-1')
+    const done = reads()
+    act(() => jest.advanceTimersByTime(BUSY_POLL_MS * 3))
+    await settle()
+    expect(reads()).toBe(done)
+  } finally {
+    jest.useRealTimers()
+  }
 })
