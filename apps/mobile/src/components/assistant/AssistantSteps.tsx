@@ -51,8 +51,9 @@ export type StepProps = {
   thread: Pick<Thread, 'interrupt' | 'answers' | 'running'>
   names: ReadonlyMap<string, string>
   undo: UndoChanges
-  /** Answers the waiting change; resolves once the resumed run ends. */
-  onAnswer: (answer: RunAnswer) => Promise<void>
+  /** Answers the waiting change; resolves once the resumed run ends. Absent in an earlier chat, which is read-only: a
+      call that still waits there shows as a step, without Approve or Decline. */
+  onAnswer?: (answer: RunAnswer) => Promise<void>
 }
 
 /** One tool call: a step row, or the approval card while the call waits for the member. */
@@ -65,7 +66,7 @@ export function Step({ call, thread, names, undo, onAnswer }: StepProps) {
   // the server's card of this result (or the summary at the end of a message), never built from the model's text
   const card = outcome === 'done' ? readCard(result, call.tool) : null
   if (call.tool === SUMMARY_TOOL) return card?.kind === 'summary' ? <SummaryCard card={card} undo={undo} /> : null
-  if (outcome === 'waiting' && interrupt) {
+  if (outcome === 'waiting' && interrupt && onAnswer) {
     const batch = call.tool === BATCH_TOOL ? waitingBatch(interrupt) : null
     if (batch) return <BatchApprovalCard items={batch} names={names} onDecide={(decision) => onAnswer(decision)} />
     return (

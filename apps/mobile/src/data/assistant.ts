@@ -13,10 +13,16 @@ export type TextPart = { kind: 'text'; text: string }
 export type CallPart = { kind: 'call'; id: string; tool: string; argsText: string; args: unknown; result?: string }
 export type Part = TextPart | CallPart
 
+export type MentionKind = 'task' | 'project' | 'doc' | 'person'
+/** A mention as a sent message shows it: its kind and its "@label" text (`token`). */
+export type ShownMention = { kind: MentionKind; token: string }
+
 export type ChatMessage = {
   id: string
   role: 'user' | 'assistant'
   parts: Part[]
+  /** The "@" mentions of a user message, shown as chips in its text. */
+  mentions: ShownMention[]
   /** How many "@" mentions of a user message the server could not open with the member's access. */
   mentionsDropped: number
 }
@@ -61,6 +67,18 @@ export function readInterrupt(value: unknown): Interrupt | null {
   return { id: raw.id, toolCallId: raw.toolCallId, message: text(raw.message), expiresAt: text(raw.expiresAt), metadata: record(raw.metadata) ?? {} }
 }
 
+/** The mentions a stored user message carries (`metadata.mentions`, set by the server), read defensively. */
+export function readMentions(value: unknown): ShownMention[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry) => {
+    const raw = record(entry)
+    if (!raw || typeof raw.token !== 'string' || !raw.token) return []
+    const kind = raw.kind
+    if (kind !== 'task' && kind !== 'project' && kind !== 'doc' && kind !== 'person') return []
+    return [{ kind, token: raw.token }]
+  })
+}
+
 function count(value: unknown): number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 0
 }
@@ -75,7 +93,7 @@ export function fromStored(stored: readonly Record<string, unknown>[]): Thread {
     const id = text(message.id)
     const metadata = record(message.metadata)
     if (message.role === 'user') {
-      messages.push({ id, role: 'user', parts: [{ kind: 'text', text: text(message.content) }], mentionsDropped: count(metadata?.mentionsDropped) })
+      messages.push({ id, role: 'user', parts: [{ kind: 'text', text: text(message.content) }], mentions: readMentions(metadata?.mentions), mentionsDropped: count(metadata?.mentionsDropped) })
     } else if (message.role === 'assistant') {
       const parts: Part[] = []
       const content = text(message.content)
@@ -91,7 +109,7 @@ export function fromStored(stored: readonly Record<string, unknown>[]): Thread {
       }
       const waiting = record(record(metadata?.custom)?.agui)?.interrupts
       if (Array.isArray(waiting) && waiting.length) interrupt = readInterrupt(waiting[0]) ?? interrupt
-      messages.push({ id, role: 'assistant', parts, mentionsDropped: 0 })
+      messages.push({ id, role: 'assistant', parts, mentions: [], mentionsDropped: 0 })
     } else if (message.role === 'tool') {
       const call = calls.get(text(message.toolCallId))
       if (call) call.result = text(message.content)
@@ -101,8 +119,8 @@ export function fromStored(stored: readonly Record<string, unknown>[]): Thread {
 }
 
 /** A message the member sends, shown at once (the server stores its own copy for a reload). */
-export function withUserMessage(thread: Thread, id: string, message: string): Thread {
-  return { ...thread, error: null, messages: [...thread.messages, { id, role: 'user', parts: [{ kind: 'text', text: message }], mentionsDropped: 0 }] }
+export function withUserMessage(thread: Thread, id: string, message: string, mentions: ShownMention[] = []): Thread {
+  return { ...thread, error: null, messages: [...thread.messages, { id, role: 'user', parts: [{ kind: 'text', text: message }], mentions, mentionsDropped: 0 }] }
 }
 
 /** The member answered the waiting change: its card goes, and the resumed run takes over. */
@@ -114,7 +132,7 @@ export function withAnswer(thread: Thread, approved: boolean): Thread {
 function updateMessage(thread: Thread, id: string, change: (message: ChatMessage) => ChatMessage): Thread {
   const at = thread.messages.findIndex((message) => message.id === id)
   if (at >= 0) return { ...thread, messages: thread.messages.map((message, index) => (index === at ? change(message) : message)) }
-  return { ...thread, messages: [...thread.messages, change({ id, role: 'assistant', parts: [], mentionsDropped: 0 })] }
+  return { ...thread, messages: [...thread.messages, change({ id, role: 'assistant', parts: [], mentions: [], mentionsDropped: 0 })] }
 }
 
 function updateCall(thread: Thread, id: string, change: (call: CallPart) => CallPart): Thread {
@@ -214,15 +232,16 @@ export function sseParser(onEvent: (event: Record<string, unknown>) => void) {
 export type RunAnswer = { approved: boolean; reason?: 'allow_for_conversation'; items?: string[] }
 
 /**
- * The AG-UI RunAgentInput of a run: a new message, or the answer to the waiting change. Only the page's path and the
- * Follow along switch go as context (off here: the phone shows a link to the page instead of leaving the chat); the
- * server reads the rest itself.
+ * The AG-UI RunAgentInput of a run: a new message, or the answer to the waiting change. The page's path, the Follow
+ * along switch (off here: the phone shows a link to the page instead of leaving the chat) and the message's mentions go
+ * as context; the server reads the rest itself.
  */
-export function runBody(threadId: string, runId: string, page: string, send: { message: { id: string; text: string } } | { answer: { interruptId: string } & RunAnswer }) {
+export function runBody(threadId: string, runId: string, page: string, send: { message: { id: string; text: string; mentions?: string } } | { answer: { interruptId: string } & RunAnswer }) {
   const context = [
     { description: 'page', value: page },
     { description: 'followAlong', value: 'off' },
-    { description: 'mentions', value: '[]' },
+    // a message's "@" mentions as kinds and ids (`serializeMentions`); the server reads each again as the member
+    { description: 'mentions', value: ('message' in send && send.message.mentions) || '[]' },
   ]
   const base = { threadId, runId, state: {}, tools: [], context, forwardedProps: {} }
   if ('message' in send) return { ...base, messages: [{ id: send.message.id, role: 'user', content: send.message.text }] }
@@ -388,7 +407,7 @@ export function appRoute(link: unknown): string | null {
 // ---- suggested prompts (the web's composer.ts) ----
 
 export type Suggestion = { label: string; prompt: string }
-type PageKind = 'task' | 'tasks' | 'project' | 'doc' | 'docs' | 'chat' | 'activity' | 'other'
+export type PageKind = 'task' | 'tasks' | 'project' | 'doc' | 'docs' | 'chat' | 'activity' | 'other'
 
 /** What kind of page a web path shows (only the path, never the page's content). */
 export function pageKind(path: string): PageKind {

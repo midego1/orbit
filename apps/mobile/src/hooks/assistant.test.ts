@@ -196,3 +196,21 @@ test('the open chat is read again when the app comes back to the front', async (
   expect(reads()).toBe(2)
   focusManager.setFocused(undefined)
 })
+
+test('a message with mentions sends their kinds and ids, and shows them as chips at once', async () => {
+  const { wrapper } = setup()
+  const stored = conversation([])
+  const { result } = renderHook(() => useAssistantChat(stored, '/'), { wrapper })
+  const calls = streamed([{ type: 'RUN_STARTED' }, { type: 'RUN_FINISHED' }])
+  act(() => void result.current.send('Compare @ENG-1 with @Ada', [{ kind: 'task', id: 't1', label: 'ENG-1' }, { kind: 'person', id: 'u1', label: 'Ada' }]))
+  await waitFor(() => expect(result.current.thread.running).toBe(false))
+  const body = calls[0] as { context: { description: string; value: string }[] }
+  expect(JSON.parse(body.context.find((entry) => entry.description === 'mentions')!.value)).toEqual([
+    { kind: 'task', id: 't1', token: 'ENG-1' },
+    { kind: 'person', id: 'u1', token: 'Ada' },
+  ])
+  expect(result.current.thread.messages[0]!.mentions).toEqual([
+    { kind: 'task', token: 'ENG-1' },
+    { kind: 'person', token: 'Ada' },
+  ])
+})

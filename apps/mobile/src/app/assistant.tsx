@@ -1,31 +1,39 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router'
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AccessibilityInfo, Animated, Platform, Pressable, ScrollView, type ScrollViewInstance, type TextInputInstance, View } from 'react-native'
 
+import { AssistantComposer, type ChatModels } from '../components/assistant/AssistantComposer'
 import { Step, useNames } from '../components/assistant/AssistantSteps'
-import { appRoute, droppedNote, isOpenPrompt, suggestionsFor, webPage, type CallPart, type ChatMessage, type Run, type Suggestion } from '../data/assistant'
+import { Header, MessageView } from '../components/assistant/AssistantView'
+import { appRoute, isOpenPrompt, suggestionsFor, webPage, type ChatMessage, type Run, type Suggestion } from '../data/assistant'
 import { modelName } from '../data/ai-api'
-import type { AssistantConversation } from '../data/assistant-api'
+import { type AssistantConversation, type AssistantStatus, assistantKeys, assistantProblem, setChatModel } from '../data/assistant-api'
+import type { Mention } from '../data/assistant-composer'
 import { parseToolResult } from '../data/assistant-steps'
-import { markdownToText } from '../data/markdown'
 import { useAssistantChat, useAssistantStatus, useNewChat } from '../hooks/assistant'
+import { useOrbit } from '../orbit-context'
 import { assistantColors, useTheme } from '../theme'
-import { Button, HelpTip, Icon, IconButton, KeyboardSpace, LoadingView, PaneHeader, SafeAreaView, Spinner, Text, useReduceMotion } from '../ui'
-import { TextInput } from '../ui/scaled'
+import { Button, HelpTip, Icon, IconButton, KeyboardSpace, LoadingView, PickerSheet, SafeAreaView, Spinner, Text, useReduceMotion } from '../ui'
 
 /**
  * Ask AI at phone size: the member's open chat, as the web's panel shows it. Answers stream in over AG-UI; each change
  * waits for the member's approval (one card, or one card per change of a batch), and the changes a message made end in
  * a summary with Undo. The screen opens over the one it came from (`from`, its route), whose page the server reads for
- * "this task" or "this doc".
+ * "this task" or "this doc". The composer has the web's "/" commands and "@" mentions; the header has the chat's model
+ * and the history of earlier chats.
  */
 export default function AssistantScreen() {
   const { from } = useLocalSearchParams<{ from?: string }>()
   const page = webPage(typeof from === 'string' ? from : '/')
+  const { client, workspaceId } = useOrbit()
+  const queryClient = useQueryClient()
   const status = useAssistantStatus()
   const newChat = useNewChat()
   const ready = status.data?.setup === 'ready'
   const conversation = status.data?.conversation ?? null
+  // what the last model pick did, under the chat (the web shows it as a toast)
+  const [modelNote, setModelNote] = useState<string | null>(null)
 
   // back on this screen (from a page Ask AI showed): read the chat again; the app's return to the front does the same
   const { refetch } = status
@@ -63,7 +71,42 @@ export default function AssistantScreen() {
       </View>
     )
   else if (!ready || !conversation) body = <NeedsKey setup={status.data.setup} canManage={status.data.can_manage} />
-  else return <Chat key={conversation.id} conversation={conversation} page={page} onNewChat={() => void newChat.start()} newChatPending={newChat.pending} />
+  else {
+    const open = conversation
+    const key = assistantKeys.status(workspaceId)
+    // the chat's model, as the server stored it (a pick it refuses changes nothing)
+    const chatModels: ChatModels = {
+      model: open.model,
+      models: status.data.models,
+      onPick: (model) => {
+        if (model === open.model) return
+        setChatModel(client, workspaceId, open.id, model)
+          .then((picked) => {
+            queryClient.setQueryData<AssistantStatus>(key, (old) => (old ? { ...old, models: picked.models, conversation: old.conversation ? { ...old.conversation, model: picked.model } : null } : old))
+            setModelNote(`This chat now uses ${modelName(picked.model)}.`)
+          })
+          .catch((error: unknown) => {
+            setModelNote(assistantProblem(error, 'The model could not be changed.'))
+            void status.refetch()
+          })
+      },
+    }
+    return (
+      <Chat
+        key={conversation.id}
+        conversation={conversation}
+        page={page}
+        chatModels={chatModels}
+        modelNote={modelNote}
+        setModelNote={setModelNote}
+        onNewChat={() => {
+          setModelNote(null)
+          void newChat.start()
+        }}
+        newChatPending={newChat.pending}
+      />
+    )
+  }
   return (
     <SafeAreaView edges={['top', 'left', 'right', 'bottom']} className="flex-1 bg-background">
       <Header />
@@ -72,17 +115,41 @@ export default function AssistantScreen() {
   )
 }
 
-function Header({ onNewChat, newChatDisabled }: { onNewChat?: () => void; newChatDisabled?: boolean }) {
+/** The chat's model in the header: a sheet of the allowed models, or a plain label (a tap says why) when only one is. */
+function ModelButton({ chatModels, disabled }: { chatModels: ChatModels; disabled: boolean }) {
   const { colors } = useTheme()
-  return (
-    <PaneHeader className="min-h-12 gap-1 px-2">
-      <IconButton icon="chevronLeft" label="Close Ask AI" size={32} iconSize={20} onPress={() => (router.canGoBack() ? router.back() : router.navigate('/'))} />
-      <Icon name="sparkles" size={16} color={colors.primary} />
-      <Text numberOfLines={1} className="ml-1 flex-1 font-noto-semibold text-[13px]">
-        Ask AI
+  const [open, setOpen] = useState(false)
+  const name = modelName(chatModels.model)
+  const label = (
+    <View className="h-8 max-w-28 flex-row items-center gap-0.5 rounded-md px-1.5">
+      <Text numberOfLines={1} className="shrink text-[12px] text-muted-foreground">
+        {name}
       </Text>
-      {onNewChat ? <IconButton icon="edit2" label="New chat" size={32} iconSize={18} disabled={newChatDisabled} onPress={onNewChat} /> : null}
-    </PaneHeader>
+      {chatModels.models.length > 1 ? <Icon name="arrowDown2" size={12} color={colors.mutedForeground} /> : null}
+    </View>
+  )
+  if (chatModels.models.length < 2)
+    return (
+      <HelpTip text={`This chat uses ${name}. A workspace owner or admin can allow other models in Settings → AI.`} label={`Model: ${name}`}>
+        {label}
+      </HelpTip>
+    )
+  return (
+    <>
+      <Pressable accessibilityRole="button" accessibilityLabel={`Model: ${name}`} accessibilityHint={disabled ? 'The model can change when Ask AI is done' : undefined} disabled={disabled} onPress={() => setOpen(true)} className={`rounded-md active:bg-muted ${disabled ? 'opacity-50' : ''}`}>
+        {label}
+      </Pressable>
+      <PickerSheet
+        visible={open}
+        title="Model of this chat"
+        options={chatModels.models.map((model) => ({ key: model, label: modelName(model), selected: model === chatModels.model }))}
+        onSelect={(model) => {
+          setOpen(false)
+          chatModels.onPick(model)
+        }}
+        onClose={() => setOpen(false)}
+      />
+    </>
   )
 }
 
@@ -119,11 +186,20 @@ function pageSteps(messages: readonly ChatMessage[]): { id: string; route: strin
   return steps
 }
 
-function Chat({ conversation, page, onNewChat, newChatPending }: { conversation: AssistantConversation; page: string; onNewChat: () => void; newChatPending: boolean }) {
-  const { colors, scheme } = useTheme()
+function Chat({ conversation, page, chatModels, modelNote, setModelNote, onNewChat, newChatPending }: {
+  conversation: AssistantConversation
+  page: string
+  chatModels: ChatModels
+  modelNote: string | null
+  setModelNote: (note: string | null) => void
+  onNewChat: () => void
+  newChatPending: boolean
+}) {
+  const { colors } = useTheme()
   const names = useNames()
   const { thread, run, send, answer, stop, undo } = useAssistantChat(conversation, page)
   const [draft, setDraft] = useState('')
+  const [mentions, setMentions] = useState<Mention[]>([])
   const scroll = useRef<ScrollViewInstance>(null)
   const input = useRef<TextInputInstance>(null)
   const { messages, running, interrupt } = thread
@@ -141,8 +217,10 @@ function Chat({ conversation, page, onNewChat, newChatPending }: { conversation:
   if (seen.current === null) seen.current = new Set(steps.map((step) => step.id))
   const pageLink = steps.filter((step) => !seen.current!.has(step.id)).at(-1)?.route ?? null
 
-  function submit(text: string) {
-    if (send(text)) setDraft('')
+  function submit(text: string, picked: Mention[] = []): boolean {
+    if (!send(text, picked)) return false
+    setModelNote(null)
+    return true
   }
 
   function suggest(suggestion: Suggestion) {
@@ -151,12 +229,20 @@ function Chat({ conversation, page, onNewChat, newChatPending }: { conversation:
       input.current?.focus()
       return
     }
-    submit(suggestion.prompt)
+    // a closed prompt goes as it is, in place of the draft
+    if (submit(suggestion.prompt)) {
+      setDraft('')
+      setMentions([])
+    }
   }
 
   return (
     <SafeAreaView edges={['top', 'left', 'right', 'bottom']} className="flex-1 bg-background">
-      <Header onNewChat={empty ? undefined : onNewChat} newChatDisabled={running || newChatPending} />
+      <Header>
+        <ModelButton chatModels={chatModels} disabled={running} />
+        <IconButton icon="clock" label="History" size={32} iconSize={18} onPress={() => router.push('/assistant-history')} />
+        {empty ? null : <IconButton icon="edit2" label="New chat" size={32} iconSize={18} disabled={running || newChatPending} onPress={onNewChat} />}
+      </Header>
       <StatusLine run={run} />
       <KeyboardSpace className="flex-1">
         <ScrollView ref={scroll} className="flex-1" contentContainerClassName="grow px-4 py-4 gap-3" keyboardShouldPersistTaps="handled" onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: false })}>
@@ -189,6 +275,7 @@ function Chat({ conversation, page, onNewChat, newChatPending }: { conversation:
             </View>
           ) : null}
         </ScrollView>
+        {modelNote ? <Text className="mx-3 mb-2 text-[12px] text-muted-foreground">{modelNote}</Text> : null}
         {thread.fallback ? (
           <Text className="mx-3 mb-2 text-[12px] text-muted-foreground">{`${modelName(thread.fallback.previous)} is no longer allowed in this workspace, so this chat now uses ${modelName(thread.fallback.model)}.`}</Text>
         ) : null}
@@ -213,62 +300,24 @@ function Chat({ conversation, page, onNewChat, newChatPending }: { conversation:
             ))}
           </ScrollView>
         ) : null}
-        <View className="border-t border-border bg-card px-3 pt-2 pb-2">
-          <View className="flex-row items-end gap-2 rounded-xl border border-border bg-background pr-1.5">
-            <TextInput
-              ref={input}
-              value={draft}
-              onChangeText={setDraft}
-              placeholder={waiting ? 'Answer the change above first' : 'Ask about your work…'}
-              placeholderTextColor={colors.mutedForeground}
-              selectionColor={colors.primary}
-              keyboardAppearance={scheme}
-              editable={!waiting}
-              multiline
-              accessibilityLabel="Message to Ask AI"
-              className="max-h-40 min-h-10 flex-1 px-3 py-2 font-noto text-[16px] leading-[24px] text-foreground"
-            />
-            <View className="pb-1.5">
-              {running ? (
-                <IconButton icon="square" label="Stop" variant="ghost" size={32} iconSize={18} onPress={stop} />
-              ) : (
-                <IconButton icon="arrowUp" label="Send" variant="primary" size={32} iconSize={18} disabled={!draft.trim() || waiting} onPress={() => submit(draft)} />
-              )}
-            </View>
-          </View>
-          <Text className="mt-1.5 text-center text-[11px] text-muted-foreground">Changes wait for your approval. Answers can be wrong.</Text>
-        </View>
+        <AssistantComposer
+          page={page}
+          draft={draft}
+          setDraft={setDraft}
+          mentions={mentions}
+          setMentions={setMentions}
+          inputRef={input}
+          running={running}
+          waiting={waiting}
+          onSend={submit}
+          onStop={stop}
+          onNewChat={onNewChat}
+          newChatDisabled={running || newChatPending}
+          // while a run works the model stays: "/model …" says so instead of picking
+          chatModels={running ? { ...chatModels, onPick: () => setModelNote('The model can change when Ask AI is done.') } : chatModels}
+        />
       </KeyboardSpace>
     </SafeAreaView>
-  )
-}
-
-function MessageView({ message, renderCall }: { message: ChatMessage; renderCall: (call: CallPart) => ReactNode }) {
-  if (message.role === 'user') {
-    const text = message.parts.map((part) => (part.kind === 'text' ? part.text : '')).join('')
-    return (
-      <View className="max-w-[85%] items-end self-end">
-        <View className="rounded-lg bg-muted px-3 py-2">
-          <Text selectable className="text-[13px] text-foreground">
-            {text}
-          </Text>
-        </View>
-        {message.mentionsDropped ? <Text className="mt-1 text-right text-[11px] text-muted-foreground">{droppedNote(message.mentionsDropped)}</Text> : null}
-      </View>
-    )
-  }
-  return (
-    <View className="w-full gap-2">
-      {message.parts.map((part, index) =>
-        part.kind === 'call' ? (
-          renderCall(part)
-        ) : part.text.trim() ? (
-          <Text key={index} selectable className="text-[13px] leading-[20px] text-foreground">
-            {markdownToText(part.text)}
-          </Text>
-        ) : null,
-      )}
-    </View>
   )
 }
 
