@@ -507,6 +507,19 @@ test('a waiting change shows in the status line and the app-wide run state, and 
   expect(view.container.querySelector('[data-assistant-status]')?.textContent).toBe('')
 })
 
+test('while Ask AI thinks, only the status line announces it', async () => {
+  serve(ready(), () => openStream(started))
+  const view = renderPanel()
+  await sendMessage(view, 'What is due?')
+  const status = view.container.querySelector('[data-assistant-status]')!
+  await waitFor(() => expect(status.textContent).toBe('Thinking…'))
+  // the inline line is seen, not read: no other live region holds the text
+  expect(view.container.querySelector('[data-assistant-thinking]')?.getAttribute('aria-hidden')).toBe('true')
+  const live = [...view.container.querySelectorAll('[aria-live]')].filter((region) => region.textContent?.includes('Thinking…'))
+  const read = live.filter((region) => ![...region.querySelectorAll('[aria-hidden="true"]')].some((hidden) => hidden.textContent?.includes('Thinking…')))
+  expect(read).toEqual([status.closest('[aria-live]')!])
+})
+
 test('an earlier chat from the history leaves the run state to the open chat', async () => {
   serve(ready(), undefined, historyServer([]))
   const view = renderPanel()

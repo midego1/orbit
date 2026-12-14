@@ -66,7 +66,10 @@ test('keyframes animate only transform, opacity or the registered --assistant-* 
 
 test('the edge light is a rotating layer under a fixed mask, and the text is clipped only where that is supported', () => {
   expect(block).not.toContain('--assistant-edge-angle')
-  expect(block).toMatch(/\[data-assistant-edge-layer='thinking'\]::before,\s*\[data-assistant-edge-layer='changing'\]::before \{[^}]*will-change: transform;/)
+  expect(block).toMatch(/\[data-assistant-edge-layer='thinking'\]::before,\s*\[data-assistant-edge-layer='changing'\]::before \{[^}]*transform: translate/)
+  // the light gets a layer of its own only while it runs, never while idle
+  expect(block.match(/will-change: transform;/g)?.length).toBe(1)
+  expect(block).toMatch(/\[data-motion='orbit'\]\[data-assistant-state='changing'\] \[data-assistant-edge-layer='changing'\]::before \{\s*animation-play-state: running;\s*will-change: transform;/)
   expect(block).toMatch(/@supports \(\(-webkit-background-clip: text\) or \(background-clip: text\)\) \{[^@]*color: transparent;/)
   expect(block.match(/color: transparent;/g)?.length).toBe(1)
 })
