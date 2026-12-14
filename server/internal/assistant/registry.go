@@ -192,6 +192,16 @@ func labelOf(name string) (Label, bool) {
 		return label(r, Loadable, activityPage, false), true
 	case "list_views", "get_view":
 		return label(r, Loadable, viewsPage, false), true
+	// search over tasks, people, docs and chat; the member's principal has no mail scope, so mail is never searched
+	case "search":
+		return label(r, Loadable, noPage, false), true
+
+	// reads whose result is MCP image content: Ask AI passes only structured content to the model, so the image
+	// would arrive empty
+	case "read_task_attachment":
+		return label(r, Hidden, taskPage, false), true
+	case "read_doc_file":
+		return label(r, Hidden, docPage, false), true
 
 	// changes in every request
 	case "create_task", "update_task", "create_comment":

@@ -72,6 +72,8 @@ and `TOOL_CALL_RESULT` for each tool call, then `RUN_FINISHED` or `RUN_ERROR`. A
   - an allowed change whose text holds a link, an image or a diagram: it asks again.
 - After a change that ran without an approval, no `navigate` follows for the rest of that message.
 - Delete, trash, purge and mail tools are not available, and nothing sends anything outside the workspace.
+- The image tools (`read_task_attachment`, `read_doc_file`) are not available: Ask AI passes only structured tool
+  results to the model, so an image would arrive empty. `search` is available, without mail.
 - Tool results, and the member's and workspace's names, reach the model marked as untrusted data.
 
 ### What a client must do
