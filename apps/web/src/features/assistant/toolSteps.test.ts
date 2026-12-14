@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { appPath, describeStep, fallbackRisk, notOpened, pageTargets, parseToolResult, resultLine, stepOutcome } from './toolSteps'
+import { appPath, CLEARED, describeStep, fallbackRisk, notOpened, pageTargets, parseToolResult, resultLine, stepOutcome } from './toolSteps'
 
 describe('fallbackRisk', () => {
   test('reads, changes and always-asked changes are told apart', () => {
@@ -33,6 +33,21 @@ describe('describeStep', () => {
     expect(view.title).toBe('List task cycles')
     expect(view.fields).toEqual([])
     expect(describeStep('get_me', undefined).fields).toEqual([])
+  })
+
+  test('a write call keeps each sent null or empty text: it clears the field', () => {
+    const view = describeStep('update_task', { task_id: 't1', title: 'Ship2', parent_task_id: null, recurrence: null, description: '', expected_version: null }, undefined, 'dangerous')
+    expect(view.fields).toEqual([
+      { key: 'task_id', label: 'Task id', value: 't1' },
+      { key: 'title', label: 'Title', value: 'Ship2' },
+      { key: 'parent_task_id', label: 'Parent task', value: CLEARED },
+      { key: 'recurrence', label: 'Recurrence', value: CLEARED },
+      { key: 'description', label: 'Description', value: CLEARED },
+    ])
+    expect(view.details).toEqual([{ key: 'expected_version', label: 'Expected version', value: CLEARED }])
+    // other write tools too, by their risk; a new item has nothing to clear
+    expect(describeStep('update_doc', { doc_id: 'd1', parent_id: null }).fields.at(-1)).toEqual({ key: 'parent_id', label: 'Parent id', value: CLEARED })
+    expect(describeStep('create_task', { title: 'x', due_at: null }).fields.at(-1)).toEqual({ key: 'due_at', label: 'Due', value: 'None' })
   })
 
   test('ids become the names the user knows', () => {
