@@ -1,13 +1,41 @@
-// Ask AI's workspace settings (bring your own Anthropic key, the model, the daily token limit and the usage), for
-// Settings → AI.
+// Ask AI's server API: the member's current conversation (kept on the server for a few hours), a new chat, Stop, and
+// the workspace's AI settings (bring your own key, the model, the daily token limit and the usage) for Settings → AI.
+// Runs themselves go over AG-UI (`POST …/assistant/run`, AssistantPanel.tsx).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiClient } from '@/api/client'
-import { deleteAssistantKey, getAssistantSettings, testAssistantKey, updateAssistantSettings } from '@orbit/api/generated/sdk.gen'
-import type { AssistantSettings, AssistantUsage } from '@orbit/api/generated/types.gen'
+import { createAssistantConversation, deleteAssistantKey, getAssistantConversation, getAssistantSettings, stopAssistantRun, testAssistantKey, updateAssistantSettings } from '@orbit/api/generated/sdk.gen'
+import type { AssistantConversation, AssistantSettings, AssistantStatus, AssistantUsage } from '@orbit/api/generated/types.gen'
 import { ApiProblem } from '@orbit/api/problem'
 
 export type AiSettings = AssistantSettings
 export type UsageView = AssistantUsage
+export type { AssistantConversation, AssistantStatus }
+
+/** The run endpoint (AG-UI over server-sent events). */
+export function assistantRunUrl(workspaceId: string): string {
+  return `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/assistant/run`
+}
+
+export const assistantKeys = {
+  status: (workspaceId: string) => ['assistant', workspaceId, 'status'] as const,
+}
+
+/** The member's current conversation (null when there is none) and whether Ask AI is set up. */
+export async function fetchAssistantStatus(workspaceId: string): Promise<AssistantStatus> {
+  const { data } = await getAssistantConversation({ client: apiClient, path: { workspace_id: workspaceId }, throwOnError: true })
+  return required(data)
+}
+
+/** A new chat; the server refuses (409) while a run works on the current one. */
+export async function startConversation(workspaceId: string): Promise<AssistantConversation> {
+  const { data } = await createAssistantConversation({ client: apiClient, path: { workspace_id: workspaceId }, throwOnError: true })
+  return required(data).conversation
+}
+
+/** Stops the conversation's run, on whichever server runs it. */
+export async function stopConversation(workspaceId: string, conversationId: string): Promise<void> {
+  await stopAssistantRun({ client: apiClient, path: { workspace_id: workspaceId, conversation_id: conversationId }, throwOnError: true })
+}
 
 /** The problem's own text for the errors this API explains (a bad key, a limit too high), else fallback. */
 export function assistantProblem(error: unknown, fallback: string): string {
@@ -44,7 +72,11 @@ export function useSaveAiSettings(workspaceId: string) {
       })
       return required(data)
     },
-    onSuccess: (settings) => client.setQueryData(settingsKey(workspaceId), settings),
+    onSuccess: (settings) => {
+      client.setQueryData(settingsKey(workspaceId), settings)
+      // the panel's setup state follows the key
+      void client.invalidateQueries({ queryKey: assistantKeys.status(workspaceId) })
+    },
   })
 }
 
@@ -55,7 +87,11 @@ export function useRemoveAiKey(workspaceId: string) {
       const { data } = await deleteAssistantKey({ client: apiClient, path: { workspace_id: workspaceId }, throwOnError: true })
       return required(data)
     },
-    onSuccess: (settings) => client.setQueryData(settingsKey(workspaceId), settings),
+    onSuccess: (settings) => {
+      client.setQueryData(settingsKey(workspaceId), settings)
+      // the panel's setup state follows the key
+      void client.invalidateQueries({ queryKey: assistantKeys.status(workspaceId) })
+    },
   })
 }
 
