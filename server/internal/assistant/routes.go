@@ -734,6 +734,27 @@ func (t *sessionTools) Call(ctx context.Context, name string, input json.RawMess
 	return result.StructuredContent, nil
 }
 
+// Lookup is a read for the cards: count_tasks counts what a list_tasks call matches over every page (not a tool of
+// the model); any other name runs that tool.
+func (t *sessionTools) Lookup(ctx context.Context, name string, input json.RawMessage) (json.RawMessage, error) {
+	if name != countTasksLookup {
+		return t.Call(ctx, name, input)
+	}
+	var args map[string]json.RawMessage
+	if err := json.Unmarshal(input, &args); err != nil || args == nil {
+		return nil, toolMessageError("The arguments must be an object.")
+	}
+	principal, err := t.principal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	counts, err := t.tools.CountAssistantTasks(ctx, principal, args)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(jsonText(map[string]any{"items": counts})), nil
+}
+
 // dbHooks are a run's database hooks.
 type dbHooks struct {
 	service      *Service

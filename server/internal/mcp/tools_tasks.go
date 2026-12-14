@@ -375,35 +375,8 @@ func init() {
 		return map[string]any{"items": items(list)}, nil
 	})
 	register("list_tasks", func(ctx context.Context, api *tokenapi.Authorized, args map[string]json.RawMessage) (any, error) {
-		var a listTasksArgs
-		if err := decode(args, &a); err != nil {
-			return nil, err
-		}
-		projectID, err := optionalID(a.ProjectID)
+		query, err := listTasksQuery(ctx, api, args)
 		if err != nil {
-			return nil, err
-		}
-		viewID, err := optionalID(a.ViewID)
-		if err != nil {
-			return nil, err
-		}
-		query := tokenapi.TaskQuery{ProjectID: projectID, ViewID: viewID, Query: a.Query, Cursor: a.Cursor,
-			Limit: limit(a.Limit)}
-		if a.MilestoneID != nil {
-			filter, err := tokenapi.ParseMilestoneFilter(*a.MilestoneID)
-			if err != nil {
-				return nil, err
-			}
-			query.Milestone = &filter
-		}
-		if a.CycleID != nil {
-			filter, err := tokenapi.ParseCycleFilter(*a.CycleID)
-			if err != nil {
-				return nil, err
-			}
-			query.Cycle = &filter
-		}
-		if query.ParentTaskID, err = api.OptionalTaskID(ctx, a.ParentTaskID); err != nil {
 			return nil, err
 		}
 		p, err := api.ListTasks(ctx, query)
@@ -466,4 +439,41 @@ func taskPatch(ctx context.Context, api *tokenapi.Authorized, a updateTaskArgs) 
 		return patch, err
 	}
 	return patch, nil
+}
+
+// listTasksQuery is the query of list_tasks' arguments (also Ask AI's count of the same tasks).
+func listTasksQuery(ctx context.Context, api *tokenapi.Authorized, args map[string]json.RawMessage) (
+	tokenapi.TaskQuery, error) {
+	var a listTasksArgs
+	if err := decode(args, &a); err != nil {
+		return tokenapi.TaskQuery{}, err
+	}
+	projectID, err := optionalID(a.ProjectID)
+	if err != nil {
+		return tokenapi.TaskQuery{}, err
+	}
+	viewID, err := optionalID(a.ViewID)
+	if err != nil {
+		return tokenapi.TaskQuery{}, err
+	}
+	query := tokenapi.TaskQuery{ProjectID: projectID, ViewID: viewID, Query: a.Query, Cursor: a.Cursor,
+		Limit: limit(a.Limit)}
+	if a.MilestoneID != nil {
+		filter, err := tokenapi.ParseMilestoneFilter(*a.MilestoneID)
+		if err != nil {
+			return tokenapi.TaskQuery{}, err
+		}
+		query.Milestone = &filter
+	}
+	if a.CycleID != nil {
+		filter, err := tokenapi.ParseCycleFilter(*a.CycleID)
+		if err != nil {
+			return tokenapi.TaskQuery{}, err
+		}
+		query.Cycle = &filter
+	}
+	if query.ParentTaskID, err = api.OptionalTaskID(ctx, a.ParentTaskID); err != nil {
+		return tokenapi.TaskQuery{}, err
+	}
+	return query, nil
 }

@@ -70,6 +70,8 @@ type TurnState struct {
 	Wrote bool `json:"wrote"`
 	// NoFollow: a change ran without an approval card in this message, so no page opens until the next message.
 	NoFollow bool `json:"no_follow"`
+	// Changes are the changes made for this message (changeEntry), for the summary card at its end.
+	Changes []map[string]any `json:"changes,omitempty"`
 }
 
 // Pending is a tool call waiting for the user's approval, and the rest of its model turn.

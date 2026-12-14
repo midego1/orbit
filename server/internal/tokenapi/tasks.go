@@ -471,19 +471,20 @@ func ids(values []id.ID) []any {
 	return out
 }
 
-func (a *Authorized) ListTasks(ctx context.Context, query TaskQuery) (tasks.Page[TaskView], error) {
-	var empty tasks.Page[TaskView]
+// taskFilter is the filter of a list_tasks query, within the credential's approved projects, and its page size. It
+// checks the query first.
+func (a *Authorized) taskFilter(ctx context.Context, query TaskQuery) (*tasks.TaskFilter, int, error) {
 	if err := a.need(apitokens.TasksRead); err != nil {
-		return empty, err
+		return nil, 0, err
 	}
 	var view *taskfilter.ViewState
 	if query.ViewID != nil {
 		saved, err := a.SavedView(ctx, *query.ViewID)
 		if err != nil {
-			return empty, err
+			return nil, 0, err
 		}
 		if saved.State == nil {
-			return empty, invalid("The view's saved state no longer parses; open the view in Orbit and save it again")
+			return nil, 0, invalid("The view's saved state no longer parses; open the view in Orbit and save it again")
 		}
 		view = saved.State
 	}
@@ -506,21 +507,21 @@ func (a *Authorized) ListTasks(ctx context.Context, query TaskQuery) (tasks.Page
 	}
 	if limit < 1 || limit > 100 || (query.Query != nil && utf8.RuneCountInString(*query.Query) > 500) ||
 		(query.Cursor != nil && len(*query.Cursor) > 4096) {
-		return empty, invalid("Invalid query length, cursor, or limit")
+		return nil, 0, invalid("Invalid query length, cursor, or limit")
 	}
 	if query.Priority != nil && !slices.Contains(Priorities, *query.Priority) {
-		return empty, invalid("Invalid priority")
+		return nil, 0, invalid("Invalid priority")
 	}
 	projectIDs := a.principal.ProjectIDs
 	if query.ProjectID != nil {
 		if !a.approved(*query.ProjectID) {
-			return empty, taskErr(tasks.ErrNotFound)
+			return nil, 0, taskErr(tasks.ErrNotFound)
 		}
 		projectIDs = []id.ID{*query.ProjectID}
 	}
 	if query.ParentTaskID != nil {
 		if _, err := a.task(ctx, query.ParentTaskID.String()); err != nil {
-			return empty, err
+			return nil, 0, err
 		}
 	}
 	children := []taskfilter.FilterNode{condition(taskfilter.FieldProject, taskfilter.OpIs, ids(projectIDs))}
@@ -587,6 +588,15 @@ func (a *Authorized) ListTasks(ctx context.Context, query TaskQuery) (tasks.Page
 	}
 	filter := &tasks.TaskFilter{Tree: taskfilter.AndGroups(groups), ShowCompleted: showCompleted, Sort: order.Sort,
 		Order: order.Order, ParentTaskID: query.ParentTaskID, SubIssues: subIssues}
+	return filter, limit, nil
+}
+
+func (a *Authorized) ListTasks(ctx context.Context, query TaskQuery) (tasks.Page[TaskView], error) {
+	var empty tasks.Page[TaskView]
+	filter, limit, err := a.taskFilter(ctx, query)
+	if err != nil {
+		return empty, err
+	}
 	p := a.principal
 	page, err := a.api.tasks.Tasks(ctx, p.WorkspaceID, p.ActorID, filter, query.Cursor, limit, timestamp.Now())
 	if err != nil {
@@ -597,6 +607,19 @@ func (a *Authorized) ListTasks(ctx context.Context, query TaskQuery) (tasks.Page
 		return empty, err
 	}
 	return tasks.Page[TaskView]{Items: items, NextCursor: page.NextCursor}, nil
+}
+
+// TaskCounts counts the tasks a list_tasks query matches over all its pages, per project and status (the cursor and
+// limit do not matter): Ask AI's exact totals.
+func (a *Authorized) TaskCounts(ctx context.Context, query TaskQuery) ([]tasks.TaskCount, error) {
+	query.Cursor, query.Limit = nil, nil
+	filter, _, err := a.taskFilter(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	p := a.principal
+	counts, err := a.api.tasks.TaskCounts(ctx, p.WorkspaceID, p.ActorID, filter, timestamp.Now())
+	return counts, taskErr(err)
 }
 
 func (a *Authorized) GetTask(ctx context.Context, taskRef string) (TaskView, error) {

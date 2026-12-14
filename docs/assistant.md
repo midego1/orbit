@@ -10,14 +10,26 @@ endpoint described below.
 
 ## The panel (web)
 
-- The `Ask AI` row under Search in the sidebar, or `Ctrl+J` (`Cmd+J`), opens the panel: a column at the right on a
+- The `Ask AI` row under Search in the sidebar, or `Ctrl+/` (`Cmd+/`), opens the panel: a column at the right on a
   desktop (400px, or half the window when widened), a sheet on a phone. It stays mounted after it closes, so closing
   it does not cut off an answer, and a reload keeps it open (per tab). Guests do not get it.
+- The shortcut is not `Ctrl+J`: browsers keep that for their downloads. It can be changed in `Profile → Keyboard
+  shortcuts`, like every shortcut.
 - The conversation lives on the server: the panel loads it, so a reload shows the same messages and the same
   approval card. `New chat` starts another one.
 - Each tool call is a step row (done, failed, declined or not done). A change waits for an approval card that shows
-  every argument as plain text (project and status ids by name), with `Approve`, `Decline` and, for a write that the
-  server allows, `Allow in this chat`. `Stop` ends the run on whichever server runs it.
+  what it acts on (the server's `targets`) and every argument as plain text (project and status ids by name), with
+  `Approve`, `Decline` and, for a write that the server allows, `Allow in this chat`. `Stop` ends the run on whichever
+  server runs it.
+- Results show as cards, built by the server from the tool's own result (`server/internal/assistant/cards.go`), never
+  from the model's text: a task (key, title, status, priority, assignees, due date; the card links to the task), a
+  task list (exact counts, rows grouped by project or status, five rows until `Show all`), docs and projects. An
+  approval of `update_task` shows the task as it is now, read by the server when it asks, with each changed field as
+  before → after (the old value struck through); `create_task` shows the new task as a card. A message that made
+  changes ends with "N changes applied" and a link per change. Every text in a card is plain text; every link is an
+  in-app path built from an id and checked again in the panel.
+- A task key in an answer (`GEN-1`) is a link with the task's title and status on hover, but only when a card of this
+  conversation named that task; other keys, and keys in code, stay text.
 - `Follow along` (on by default, saved per browser): a page step moves the page there, unless you are typing in a
   field outside the panel or another modal is open. Off, the panel shows a link instead.
 - Answers are markdown, but they load no image from another origin (it shows as text with its address), show the
@@ -62,7 +74,9 @@ gateway must speak the Anthropic Messages API (`POST /v1/messages`, `GET /v1/mod
   member always gets the same value on this server, so the gateway can count usage per member, and the value does not
   give away the member's id. It is not anonymous: every request still carries the member's name and email in the
   system prompt, so the gateway can see who asks. It is sent with the model requests of a run and with the Test
-  button's model list (the value of the admin who tests). Without an app key no such header is sent.
+  button's model list (the value of the admin who tests). Without an app key no such header is sent. Rotating
+  `ORBIT_APP_KEY` changes every member's value, so the gateway's usage per member (and its logs, such as Langfuse)
+  starts over under new values.
 - Behind a gateway Ask AI does not ask for Anthropic's server-side refusal fallback (the `fallbacks` body field and its
   `anthropic-beta` header): a gateway such as LiteLLM reads a `fallbacks` field as its own setting. A refused answer
   then ends with Ask AI's refusal notice.
@@ -95,7 +109,11 @@ from asking the client to open pages).
 
 The events are AG-UI 1.0: `RUN_STARTED`, the `TEXT_MESSAGE_*` events of the answer, `TOOL_CALL_START`/`ARGS`/`END`
 and `TOOL_CALL_RESULT` for each tool call, then `RUN_FINISHED` or `RUN_ERROR`. A tool call named `navigate` with
-`{"url": …, "opened": …}` asks the client to open a page of this app (a same-origin path with the workspace).
+`{"url": …, "opened": …}` asks the client to open a page of this app (a same-origin path with the workspace). The
+result of `get_task`, `list_tasks`, `create_task`, `update_task`, `list_projects`, `list_docs`, `search_docs` and
+`get_doc` may carry a `card` (kind `task`, `tasks`, `projects` or `docs`); a message that made changes ends with a
+step named `orbit_summary` whose result is `{"card": {"kind": "summary", "changes": [{"verb", "key", "title",
+"href"}]}}`. That step is not a tool of the model.
 
 ## Approvals
 
@@ -119,11 +137,19 @@ and `TOOL_CALL_RESULT` for each tool call, then `RUN_FINISHED` or `RUN_ERROR`. A
     docs, doc comments, database cells). Which tools those are is derived from their argument names (`richTextArgs`
     in `registry.go`); a test makes every string argument of every change tool be classified;
   - an allowed change whose text holds a link, an image or a diagram: it asks again.
+- For `update_task` and `create_task`, `metadata.preview` is the server's reading of the task: `{"kind": "change",
+  "task": <task card>, "changes": [{"field", "before", "after"}]}` (only the fields that change) or `{"kind":
+  "create", "task": <task card>}`. It is kept with the interrupt, so a reload shows the same preview.
 - After a change that ran without an approval, no `navigate` follows for the rest of that message.
 - Delete, trash, purge and mail tools are not available, and nothing sends anything outside the workspace.
 - The image tools (`read_task_attachment`, `read_doc_file`) are not available: Ask AI passes only structured tool
   results to the model, so an image would arrive empty. `search` is available, without mail.
 - Tool results, and the member's and workspace's names, reach the model marked as untrusted data.
+- A `list_tasks` result the model reads starts with `totals` (all, open, done, per project and per status), counted
+  by Orbit over every task the call's filter matches (one grouped count with the same filter and access checks, not
+  only the page), and the model is told to quote them instead of counting. When the tasks do not all fit, whole tasks
+  are left out (`items_omitted`), never the counts. If the count fails, the totals cover the listed tasks only and say
+  so (`complete: false`).
 
 ### What a client must do
 
@@ -133,6 +159,8 @@ and `TOOL_CALL_RESULT` for each tool call, then `RUN_FINISHED` or `RUN_ERROR`. A
   request would still carry the address out) and without drawing Mermaid diagrams, and show the full address of every
   external link. Text the assistant read can try to make the browser send data elsewhere.
 - Open a `navigate` URL only when it is a path of this app.
+- Take cards only from a result's `card` field of the tools that have one (the server drops any `card` a tool returns
+  itself), show their texts as plain text, and follow only their in-app links.
 
 ## Limits
 

@@ -318,19 +318,8 @@ func (s *Store) Tasks(ctx context.Context, workspaceID, actorID id.ID, filter *T
 		pushKey(query)
 		query.Push(" AS custom_sort_key")
 	}
-	query.Push(" FROM tasks JOIN projects ON projects.id = tasks.project_id WHERE tasks.workspace_id = ").
-		PushBind(workspaceID.String()).
-		Push(" AND tasks.deleted_at IS NULL AND projects.deleted_at IS NULL AND ").Push(scope.Project("tasks.project_id"))
-	taskfilter.PushFilter(query, filter.Tree, &taskfilter.FilterContext{Scope: scope, ActorID: actorID, Now: now,
-		Backend: backend, CustomFields: customFields})
-	taskfilter.PushShowCompleted(query, filter.ShowCompleted, now)
-	if filter.ParentTaskID != nil {
-		query.Push(" AND tasks.parent_task_id = ").PushBind(filter.ParentTaskID.String())
-	}
-	if filter.SubIssues == taskfilter.SubIssuesHidden {
-		// A sub-issue whose parent is hidden shows no parent, so it lists as top-level.
-		query.Push(" AND NOT ").Push(taskfilter.HasVisibleParentSQL(scope, "tasks.parent_task_id"))
-	}
+	query.Push(" FROM tasks JOIN projects ON projects.id = tasks.project_id WHERE ")
+	pushTaskWhere(query, workspaceID, actorID, scope, filter, now, backend, customFields)
 	operator, direction := ">", " ASC"
 	if filter.Order != SortAsc {
 		operator, direction = "<", " DESC"
@@ -434,6 +423,72 @@ func (s *Store) Tasks(ctx context.Context, workspaceID, actorID id.ID, filter *T
 		items[i] = item.task
 	}
 	return Page[TaskRecord]{Items: items, NextCursor: page.NextCursor}, nil
+}
+
+// pushTaskWhere is the WHERE of a task list: live tasks of live projects of the workspace in the actor's scope that
+// match filter (its conditions, completed window, parent and sub-issue display). Tasks and TaskCounts share it, so a
+// count covers the same tasks as the pages of the list.
+func pushTaskWhere(query *db.SqlBuilder, workspaceID, actorID id.ID, scope access.Scope, filter *TaskFilter,
+	now timestamp.Millis, backend db.Backend, customFields taskfilter.CustomFields) {
+	query.Push("tasks.workspace_id = ").PushBind(workspaceID.String()).
+		Push(" AND tasks.deleted_at IS NULL AND projects.deleted_at IS NULL AND ").Push(scope.Project("tasks.project_id"))
+	taskfilter.PushFilter(query, filter.Tree, &taskfilter.FilterContext{Scope: scope, ActorID: actorID, Now: now,
+		Backend: backend, CustomFields: customFields})
+	taskfilter.PushShowCompleted(query, filter.ShowCompleted, now)
+	if filter.ParentTaskID != nil {
+		query.Push(" AND tasks.parent_task_id = ").PushBind(filter.ParentTaskID.String())
+	}
+	if filter.SubIssues == taskfilter.SubIssuesHidden {
+		// A sub-issue whose parent is hidden shows no parent, so it lists as top-level.
+		query.Push(" AND NOT ").Push(taskfilter.HasVisibleParentSQL(scope, "tasks.parent_task_id"))
+	}
+}
+
+// TaskCount is how many tasks of a list have one project and status.
+type TaskCount struct {
+	ProjectID id.ID
+	StatusID  id.ID
+	Count     int64
+}
+
+// TaskCounts counts the live tasks that match filter over every page of Tasks (no cursor, no limit), per project and
+// status. Ask AI quotes these counts instead of counting a page itself.
+func (s *Store) TaskCounts(ctx context.Context, workspaceID, actorID id.ID, filter *TaskFilter,
+	now timestamp.Millis) ([]TaskCount, error) {
+	pool := s.db.Pool()
+	actor, err := access.Require(ctx, pool, workspaceID, actorID)
+	if err != nil {
+		return nil, err
+	}
+	scope := access.ScopeOf(actor)
+	if err := taskfilter.ValidateFilter(filter.Tree); err != nil {
+		return nil, fromFilterError(err)
+	}
+	customFields, err := customFieldSpecs(ctx, pool, workspaceID, taskfilter.CustomFieldIDs(filter.Tree))
+	if err != nil {
+		return nil, err
+	}
+	if err := taskfilter.ValidateCustomFields(filter.Tree, customFields); err != nil {
+		return nil, fromFilterError(err)
+	}
+	query := db.NewSqlBuilder("SELECT tasks.project_id, tasks.status_id, CAST(COUNT(*) AS BIGINT) FROM tasks " +
+		"JOIN projects ON projects.id = tasks.project_id WHERE ")
+	pushTaskWhere(query, workspaceID, actorID, scope, filter, now, s.db.Backend(), customFields)
+	query.Push(" GROUP BY tasks.project_id, tasks.status_id ORDER BY tasks.project_id, tasks.status_id")
+	rows, err := pool.QueryContext(ctx, query.SQL(), query.Args()...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := []TaskCount{}
+	for rows.Next() {
+		var count TaskCount
+		if err := rows.Scan(&count.ProjectID, &count.StatusID, &count.Count); err != nil {
+			return nil, err
+		}
+		counts = append(counts, count)
+	}
+	return counts, rows.Err()
 }
 
 // customFieldSpecs is the kind and option ids of the workspace's task fields among

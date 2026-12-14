@@ -1,27 +1,61 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { act, fireEvent, render, waitFor } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router'
 import type { WorkspaceRole } from '@orbit/api/generated/types.gen'
 import { WorkspaceContext } from '@/features/workspaces/workspaceContext'
 import { testWorkspace } from '@/test/workspace'
 import AssistantPanel from './AssistantPanel'
+import { assistantUi } from './assistantStore'
 
 const originalFetch = globalThis.fetch
+beforeEach(() => assistantUi.setFollow(true))
 afterEach(() => {
   globalThis.fetch = originalFetch
 })
 
-function serve(status: unknown, onRequest?: (path: string, method: string) => void) {
+type Request = { path: string; method: string; body: string; signal?: AbortSignal | null }
+
+/** The server: the conversation (GET …/conversation), runs (POST …/run, answered by `run`), and empty lists. */
+function serve(status: unknown, run?: (body: Record<string, unknown>) => Response) {
+  const requests: Request[] = []
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     const path = new URL(url, 'http://orbit.test').pathname
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET')
-    onRequest?.(path, method)
+    const body = typeof init?.body === 'string' ? init.body : ''
+    requests.push({ path, method, body, signal: init?.signal })
     if (path.endsWith('/conversation')) return Response.json(status)
+    if (path.endsWith('/run') && run) return run(JSON.parse(body) as Record<string, unknown>)
+    if (path.endsWith('/stop')) return new Response(null, { status: 204 })
     // projects and statuses, for the names on approval cards
     return Response.json([])
   }) as typeof fetch
+  return requests
+}
+
+/** An AG-UI event stream that ends after events. */
+function sse(...events: Record<string, unknown>[]): Response {
+  return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } })
+}
+
+/** An AG-UI event stream that sends events and stays open (a run that works on). */
+function openStream(...events: Record<string, unknown>[]): Response {
+  const encoder = new TextEncoder()
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const event of events) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
+    },
+  })
+  return new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+}
+
+const started = { type: 'RUN_STARTED', threadId: 'conv-1', runId: 'run-2' }
+const finished = { type: 'RUN_FINISHED', threadId: 'conv-1', runId: 'run-2' }
+
+function Location() {
+  const location = useLocation()
+  return <output data-testid="location">{`${location.pathname}${location.search}`}</output>
 }
 
 function renderPanel(role: WorkspaceRole = 'owner') {
@@ -29,13 +63,42 @@ function renderPanel(role: WorkspaceRole = 'owner') {
   const workspace = testWorkspace(role)
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/inbox']}>
         <WorkspaceContext.Provider value={{ workspace, workspaces: [workspace], selectWorkspace: () => {} }}>
           <AssistantPanel onClose={() => {}} />
+          <Location />
         </WorkspaceContext.Provider>
       </MemoryRouter>
     </QueryClientProvider>,
   )
+}
+
+function ready(messages: unknown[] = []) {
+  return { conversation: { id: 'conv-1', busy: false, expires_at: '2099-01-01T00:00:00.000Z', messages }, setup: 'ready', can_manage: true, model: 'claude-sonnet-5-5' }
+}
+
+/** A conversation whose last step waits for approval, as the server stores it (a reload shows the same card). */
+function waiting(tool: string, args: Record<string, unknown>, metadata: Record<string, unknown>) {
+  return ready([
+    { id: 'user-1', role: 'user', content: 'do it' },
+    {
+      id: 'msg-1',
+      role: 'assistant',
+      content: '',
+      toolCalls: [{ id: 'toolu_1', type: 'function', function: { name: tool, arguments: JSON.stringify(args) } }],
+      metadata: { custom: { agui: { interrupts: [{ id: 'approve:toolu_1', reason: 'tool_call', toolCallId: 'toolu_1', message: `${tool}?`, metadata: { tool, ...metadata } }] } } },
+    },
+  ])
+}
+
+function runBodies(requests: Request[]) {
+  return requests.filter((request) => request.path.endsWith('/run')).map((request) => JSON.parse(request.body) as { resume?: unknown; messages?: unknown[] })
+}
+
+async function sendMessage(view: ReturnType<typeof renderPanel>, text: string) {
+  const input = await view.findByLabelText('Message Ask AI')
+  fireEvent.change(input, { target: { value: text } })
+  fireEvent.keyDown(input, { key: 'Enter' })
 }
 
 test('without a key, an admin is sent to Settings → AI', async () => {
@@ -53,6 +116,128 @@ test('without a key, a member is told who can add one', async () => {
   expect(view.queryByRole('link', { name: 'Open Settings → AI' })).toBeNull()
 })
 
-// The live conversation (a first visit, a reload with a waiting approval card, approve and decline) needs the AG-UI
-// runtime's web streams, which the test DOM lacks; a real-browser click-through with the fake model covers it
-// (scripts/assistant-fake-model.ts).
+test('a reloaded approval card names its targets and approving sends only the answer for that interrupt', async () => {
+  const requests = serve(waiting('add_project_member', { project_id: 'p1', user_id: 'u1' }, { risk: 'write', allowForConversation: false, targets: [{ label: 'Member', value: 'Ana <ana@example.com>' }] }), () =>
+    sse(started, { type: 'TOOL_CALL_RESULT', messageId: 'tool-toolu_1', toolCallId: 'toolu_1', content: '{"ok":true}', role: 'tool' }, finished),
+  )
+  const view = renderPanel()
+  const approve = await view.findByRole('button', { name: 'Approve' })
+  expect(view.getByText('Ana <ana@example.com>')).toBeTruthy()
+  // "Allow in this chat" only when the server offers it
+  expect(view.queryByRole('button', { name: 'Allow in this chat' })).toBeNull()
+  fireEvent.click(approve)
+  await waitFor(() => expect(runBodies(requests).length).toBe(1))
+  expect(runBodies(requests)[0].resume).toEqual([{ interruptId: 'approve:toolu_1', status: 'resolved', payload: { approved: true } }])
+  await waitFor(() => expect(view.queryByRole('button', { name: 'Approve' })).toBeNull())
+})
+
+test('"Allow in this chat" and Decline send their own answers', async () => {
+  for (const [button, payload] of [
+    ['Allow in this chat', { approved: true, reason: 'allow_for_conversation' }],
+    ['Decline', { approved: false }],
+  ] as const) {
+    const requests = serve(waiting('create_label', { project_id: 'p1', name: 'Bug' }, { risk: 'write', allowForConversation: true, targets: [] }), () => sse(started, finished))
+    const view = renderPanel()
+    fireEvent.click(await view.findByRole('button', { name: button }))
+    await waitFor(() => expect(runBodies(requests).length).toBe(1))
+    expect(runBodies(requests)[0].resume).toEqual([{ interruptId: 'approve:toolu_1', status: 'resolved', payload }])
+    view.unmount()
+  }
+})
+
+test('an update shows the task and each field before → after, with the arguments under Details', async () => {
+  const task = { kind: 'task', key: 'LCH-1', title: 'Ship it', href: '/tasks/t1?workspace=w1', status: { name: 'Todo', category: 'unstarted', color: '#94a3b8' }, priority: 'low', assignees: [], due: null, project: { name: 'Launch', key: 'LCH' } }
+  serve(waiting('update_task', { task_id: 't1', priority: 'high' }, { risk: 'dangerous', allowForConversation: false, targets: [{ label: 'Task', value: 'LCH-1 “Ship it”' }], preview: { kind: 'change', task, changes: [{ field: 'Priority', before: 'Low', after: 'High' }] } }))
+  const view = renderPanel()
+  await view.findByRole('button', { name: 'Approve' })
+  const card = view.container.querySelector('[data-assistant-approval]')
+  expect(card?.querySelector('[data-slot="task-card"]')?.textContent).toContain('LCH-1')
+  const change = card?.querySelector('[data-slot="change-list"]')
+  expect(change?.textContent).toContain('Priority')
+  expect(change?.querySelector('del')?.textContent).toContain('Low')
+  expect(change?.querySelector('ins')?.textContent).toContain('High')
+  // the targets and the arguments are still there, folded
+  expect(card?.querySelector('details')?.textContent).toContain('LCH-1 “Ship it”')
+  expect(view.getByText('This changes existing data. Check it before you approve.')).toBeTruthy()
+})
+
+test('Stop ends the stream and asks the server to stop the run', async () => {
+  const requests = serve(ready(), () => openStream(started, { type: 'TEXT_MESSAGE_START', messageId: 'msg-2', role: 'assistant' }, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg-2', delta: 'Working on it' }))
+  const view = renderPanel()
+  await sendMessage(view, 'list my tasks')
+  const stop = await view.findByRole('button', { name: 'Stop' })
+  expect(runBodies(requests)[0].messages?.length).toBeGreaterThan(0)
+  fireEvent.click(stop)
+  await waitFor(() => expect(requests.some((request) => request.method === 'POST' && request.path.endsWith('/conversations/conv-1/stop'))).toBe(true))
+  const run = requests.find((request) => request.path.endsWith('/run'))
+  await waitFor(() => expect(run?.signal?.aborted).toBe(true))
+  expect(await view.findByRole('button', { name: 'Send' })).toBeTruthy()
+})
+
+/** A run that opens a page: the server's navigate step, then an answer. */
+function openingRun(opened: boolean) {
+  return () =>
+    sse(
+      started,
+      { type: 'TOOL_CALL_START', toolCallId: 'nav-1', toolCallName: 'navigate', parentMessageId: 'msg-2' },
+      { type: 'TOOL_CALL_ARGS', toolCallId: 'nav-1', delta: '{"url":"/tasks/t1?workspace=w1"}' },
+      { type: 'TOOL_CALL_END', toolCallId: 'nav-1' },
+      { type: 'TOOL_CALL_RESULT', messageId: 'tool-nav-1', toolCallId: 'nav-1', content: JSON.stringify({ url: '/tasks/t1?workspace=w1', opened }), role: 'tool' },
+      { type: 'TEXT_MESSAGE_START', messageId: 'msg-3', role: 'assistant' },
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg-3', delta: 'Here it is.' },
+      { type: 'TEXT_MESSAGE_END', messageId: 'msg-3' },
+      finished,
+    )
+}
+
+test('with Follow along on, a page step of the run moves the page', async () => {
+  serve(ready(), openingRun(true))
+  const view = renderPanel()
+  await sendMessage(view, 'open the task')
+  await waitFor(() => expect(view.getByTestId('location').textContent).toBe('/tasks/t1?workspace=w1'))
+  expect(view.queryByText('Ask AI wants to show you a page: go there')).toBeNull()
+})
+
+test('with Follow along off, the page stays and a link goes there', async () => {
+  serve(ready(), openingRun(false))
+  const view = renderPanel()
+  fireEvent.click(await view.findByRole('button', { name: 'Follow along' }))
+  expect(assistantUi.get().follow).toBe(false)
+  await sendMessage(view, 'open the task')
+  const link = await view.findByText('Ask AI wants to show you a page: go there')
+  expect(view.getByTestId('location').textContent).toBe('/inbox')
+  act(() => {
+    fireEvent.click(link)
+  })
+  expect(view.getByTestId('location').textContent).toBe('/tasks/t1?workspace=w1')
+})
+
+test('a task list result shows its card, and a task key it named becomes a chip in the answer', async () => {
+  const item = { kind: 'task', key: 'LCH-1', title: 'Ship it', href: '/tasks/t1?workspace=w1', status: { name: 'Todo', category: 'unstarted', color: '#94a3b8' }, priority: 'high', assignees: [], due: null, project: { name: 'Launch', key: 'LCH' } }
+  const card = { kind: 'tasks', totals: { tasks: 42, open: 41, done: 1, byProject: [{ name: 'Launch', key: 'LCH', count: 42 }], byStatus: [], complete: true, shown: 1 }, items: [item] }
+  serve(ready(), () =>
+    sse(
+      started,
+      { type: 'TOOL_CALL_START', toolCallId: 'toolu_2', toolCallName: 'list_tasks', parentMessageId: 'msg-2' },
+      { type: 'TOOL_CALL_ARGS', toolCallId: 'toolu_2', delta: '{}' },
+      { type: 'TOOL_CALL_END', toolCallId: 'toolu_2' },
+      { type: 'TOOL_CALL_RESULT', messageId: 'tool-toolu_2', toolCallId: 'toolu_2', content: JSON.stringify({ summary: '1 results', card }), role: 'tool' },
+      { type: 'TEXT_MESSAGE_START', messageId: 'msg-3', role: 'assistant' },
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'msg-3', delta: 'You have 42 tasks; LCH-1 is urgent, LCH-9 is not known.' },
+      { type: 'TEXT_MESSAGE_END', messageId: 'msg-3' },
+      finished,
+    ),
+  )
+  const view = renderPanel()
+  await sendMessage(view, 'my tasks')
+  expect(await view.findByText(/42 tasks · 41 open · 1 done/)).toBeTruthy()
+  const chip = await waitFor(() => {
+    const found = view.container.querySelector('[data-slot="task-chip"]')
+    if (!found) throw new Error('no chip yet')
+    return found
+  })
+  expect(chip.textContent).toContain('LCH-1')
+  expect(chip.getAttribute('href')).toBe('/tasks/t1?workspace=w1')
+  // a key no card named stays text
+  expect(view.container.querySelectorAll('[data-slot="task-chip"]').length).toBe(1)
+})
