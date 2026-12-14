@@ -656,7 +656,14 @@ func parseInput(in *runInput) (Input, string) {
 		return Input{}, "That message is too long; keep it under 8,000 characters."
 	}
 	page, _ := in.contextValue("page")
-	return Input{Text: text, Page: page}, ""
+	input := Input{Text: text, Page: page}
+	for _, entry := range in.Context {
+		if entry.Description == "mentions" {
+			input.Mentions = parseMentions(entry.Value, text)
+			break
+		}
+	}
+	return input, ""
 }
 
 // sse is an open text/event-stream response. Writes are serialized; the keep-alive comments share the lock.

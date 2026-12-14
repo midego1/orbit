@@ -226,4 +226,16 @@ func TestPageContextTakesOnlyIDLikeSegments(t *testing.T) {
 			t.Errorf("pageContext(%q) = %q, %v; want %v", path, described, ok, want)
 		}
 	}
+	for path, want := range map[string]string{
+		"/views/v1":       "The user has the task view v1 (get_view reads it) open (/views/v1).",
+		"/views/v1/ENG-2": "The user has task ENG-2 in view v1 (get_task reads it) open (/views/v1/ENG-2).",
+		"/views/v1/a/b":   "The user has the saved task views open (/views/v1/a/b).",
+	} {
+		if described, _ := pageContext(path); described != want {
+			t.Errorf("pageContext(%q) = %q", path, described)
+		}
+	}
+	if _, ok := pageContext("/views/v1/<x>"); ok {
+		t.Error("a view path with a segment that is no id")
+	}
 }

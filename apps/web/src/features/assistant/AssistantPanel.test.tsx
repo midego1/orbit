@@ -433,3 +433,63 @@ test('an earlier chat shows no model menu', async () => {
   await earlier.findByText('Plan the launch')
   expect(earlier.queryByTestId('ask-ai-model')).toBeNull()
 })
+
+const ada = '0193aaaa-bbbb-7ccc-8ddd-000000000001'
+
+/** The lists the "@" picker reads: one member, nothing else. */
+function pickerLists(path: string) {
+  if (path.endsWith('/members')) {
+    return Response.json({
+      items: [{ id: 'm1', user_id: ada, email: 'ada@orbit.test', display_name: 'Ada', avatar_url: null, role: 'member', version: 1, can_change_role: false, can_remove: false, can_transfer_ownership: false }],
+      next_cursor: null,
+    })
+  }
+  if (path.endsWith('/pages/recent') || path.endsWith('/pages/search')) return Response.json({ items: [] })
+  if (path.endsWith('/tasks')) return Response.json({ items: [], next_cursor: null })
+  return undefined
+}
+
+function runContext(requests: Request[]) {
+  return requests.filter((request) => request.path.endsWith('/run')).map((request) => (JSON.parse(request.body) as { context?: { description: string; value: string }[] }).context ?? [])
+}
+
+test('the empty panel offers the page’s suggestions: a full one is sent, an open one waits in the field', async () => {
+  const requests = serve(ready(), () => sse(started, finished))
+  const view = renderPanel()
+  const suggestions = within(await view.findByRole('group', { name: 'Suggestions' }))
+  // the panel opens on /inbox: the activity suggestions
+  expect(suggestions.getAllByRole('button').map((button) => button.textContent)).toEqual(['What needs my attention?', 'What is assigned to me?', 'What is overdue?'])
+  fireEvent.click(suggestions.getByRole('button', { name: 'What needs my attention?' }))
+  await waitFor(() => expect(runBodies(requests)).toHaveLength(1))
+  expect(JSON.stringify(runBodies(requests)[0]!.messages)).toContain('What needs my attention today?')
+})
+
+test('an @mention goes with its own run as a kind and an id, and the message shows it as a chip', async () => {
+  const requests = serve(ready(), () => sse(started, finished), pickerLists)
+  const view = renderPanel()
+  const field = (await view.findByRole('combobox', { name: 'Message Ask AI' })) as HTMLTextAreaElement
+  fireEvent.change(field, { target: { value: 'What is @Ad', selectionStart: 11 } })
+  fireEvent.keyDown(field, { key: 'Enter' }) // still searching: nothing is sent
+  await view.findByRole('option', { name: /Ada/ })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  await waitFor(() => expect(field.value).toBe('What is @Ada '))
+  fireEvent.change(field, { target: { value: 'What is @Ada working on?', selectionStart: 24 } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  await waitFor(() => expect(runContext(requests)).toHaveLength(1))
+  const mentions = runContext(requests)[0]!.find((entry) => entry.description === 'mentions')
+  expect(JSON.parse(mentions!.value)).toEqual([{ kind: 'person', id: ada, token: 'Ada' }])
+  const chip = await view.findByText('@Ada', { selector: '[data-mention="person"] span' })
+  expect(chip.closest('p')?.textContent).toBe('What is Person: @Ada working on?')
+  // a later message sends no mentions again
+  await sendMessage(view, 'thanks')
+  await waitFor(() => expect(runContext(requests)).toHaveLength(2))
+  expect(runContext(requests)[1]!.find((entry) => entry.description === 'mentions')?.value).toBe('[]')
+})
+
+test('a reloaded message shows the mentions the server checked as chips, and other text stays plain', async () => {
+  serve(ready([{ id: 'user-1', role: 'user', content: 'Is @LCH-1 done? Ask @Bob', metadata: { mentions: [{ kind: 'task', token: 'LCH-1' }] } }]))
+  const view = renderPanel()
+  const chip = await view.findByText('@LCH-1', { selector: '[data-mention="task"] span' })
+  expect(chip.closest('p')?.textContent).toBe('Is Task: @LCH-1 done? Ask @Bob')
+  expect(view.container.querySelectorAll('[data-mention]')).toHaveLength(1)
+})
