@@ -435,6 +435,10 @@ export type AssistantSettings = {
         source: 'workspace' | 'server' | null;
     };
     app_key: boolean;
+    /**
+     * Ask AI's requests go to an Anthropic-compatible gateway (ORBIT_AI_ANTHROPIC_BASE_URL): the key is then the gateway's key and the costs are estimates.
+     */
+    gateway: boolean;
     usage: {
         today: AssistantUsage;
         last_30_days: AssistantUsage;

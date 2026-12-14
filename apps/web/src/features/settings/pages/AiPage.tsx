@@ -113,7 +113,7 @@ function KeyForm({ workspaceId, settings }: { workspaceId: string; settings: AiS
       : 'No key is set: Ask AI does not work in this workspace yet.'
 
   return (
-    <SettingsCard title="Ask AI" description="Ask AI uses Anthropic's Claude models with this workspace's own API key. Each request is billed to that key, and what Ask AI reads for a request (tasks, docs, chat, your name and email) is sent to Anthropic. The key is stored encrypted and is never shown again; only its last four characters are.">
+    <SettingsCard title="Ask AI" description={settings.gateway ? GATEWAY_DESCRIPTION : ANTHROPIC_DESCRIPTION}>
       <form className="flex flex-col gap-4" onSubmit={(event) => void submit(event)}>
         <p className="text-sm text-foreground" data-testid="ai-key-state">{keyLine}</p>
         {!settings.app_key ? (
@@ -122,7 +122,7 @@ function KeyForm({ workspaceId, settings }: { workspaceId: string; settings: AiS
         <FieldGrid>
           <Field>
             <FieldLabel htmlFor="ai-provider">Provider</FieldLabel>
-            <p id="ai-provider" className="text-sm text-foreground">Anthropic</p>
+            <p id="ai-provider" className="text-sm text-foreground" data-testid="ai-provider">{settings.gateway ? "Anthropic, through this server's gateway" : 'Anthropic'}</p>
           </Field>
           <Field>
             <FieldLabel htmlFor="ai-model" className="items-center gap-1.5">Model <InfoTip text="Sonnet suits most work. Opus is the most capable and costs about twice as much; Haiku is the fastest and cheapest." /></FieldLabel>
@@ -150,9 +150,9 @@ function KeyForm({ workspaceId, settings }: { workspaceId: string; settings: AiS
           <Field>
             <FieldLabel htmlFor="ai-key" className="items-center gap-1.5">
               {settings.key.source === 'workspace' ? 'Replace API key' : 'API key'}
-              <InfoTip text="Create a key in the Anthropic Console (console.anthropic.com → API keys). It starts with sk-ant-." />
+              <InfoTip text={settings.gateway ? GATEWAY_KEY_HELP : 'Create a key in the Anthropic Console (console.anthropic.com → API keys). It starts with sk-ant-.'} />
             </FieldLabel>
-            <PasswordInput id="ai-key" autoComplete="off" spellCheck={false} placeholder="sk-ant-…" value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
+            <PasswordInput id="ai-key" autoComplete="off" spellCheck={false} placeholder={settings.gateway ? 'sk-…' : 'sk-ant-…'} value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
           </Field>
         </FieldGrid>
         {tested ? <p className="text-sm text-foreground" role="status" data-testid="ai-test-result">{tested}</p> : null}
@@ -169,6 +169,10 @@ function KeyForm({ workspaceId, settings }: { workspaceId: string; settings: AiS
     </SettingsCard>
   )
 }
+
+const ANTHROPIC_DESCRIPTION = "Ask AI uses Anthropic's Claude models with this workspace's own API key. Each request is billed to that key, and what Ask AI reads for a request (tasks, docs, chat, your name and email) is sent to Anthropic. The key is stored encrypted and is never shown again; only its last four characters are."
+const GATEWAY_DESCRIPTION = "Ask AI uses Anthropic's Claude models through this server's gateway, with the key the gateway gave this workspace. Each request is billed to that key, and what Ask AI reads for a request (tasks, docs, chat, your name and email) is sent to the gateway and from there to Anthropic. The key is stored encrypted and is never shown again; only its last four characters are."
+const GATEWAY_KEY_HELP = 'This server sends Ask AI through a gateway: enter the key the gateway gave this workspace. It starts with sk-.'
 
 const numberFormat = new Intl.NumberFormat()
 
@@ -213,7 +217,7 @@ function UsageCard({ settings }: { settings: AiSettings }) {
               <th className={head}>Cache reads <InfoTip text="Input read from Anthropic's prompt cache: the earlier part of the conversation, billed at a small part of the input price." /></th>
               <th className={head}>Cache writes <InfoTip text="Input written to the prompt cache for the next steps, billed at 1.25 times the input price." /></th>
               <th className={head}>Output <InfoTip text="Answers and tool calls, including the model's thinking, billed at the output price." /></th>
-              <th className="pb-2 text-right font-normal">Cost (rough)</th>
+              <th className="pb-2 text-right font-normal">{settings.gateway ? 'Cost (estimate)' : 'Cost (rough)'}</th>
             </tr>
           </thead>
           <tbody>
@@ -222,6 +226,11 @@ function UsageCard({ settings }: { settings: AiSettings }) {
           </tbody>
         </table>
       </div>
+      {settings.gateway ? (
+        <p className="mt-3 text-sm text-foreground" data-testid="ai-gateway-note">
+          This server sends Ask AI through a gateway, so these costs are only estimates: the gateway reports the tokens, they are priced at Anthropic's list prices below, and the gateway's own bill is what counts.
+        </p>
+      ) : null}
       <p className="mt-3 text-xs text-muted-foreground" data-testid="ai-cost-note">
         A rough estimate at Anthropic's list prices per million tokens as of November 2026: Claude Sonnet 5.5 $2 input, $10 output, $0.10 cache reads; Opus 5.5 $4, $20, $0.20; Haiku 5.5 $0.10, $0.50, $0.01 (prompts over 100,000 tokens $0.50, $2.50, $0.05). Cache writes cost 1.25 times input. Prices can change and discounts are not included: your Anthropic invoice is what counts.
       </p>

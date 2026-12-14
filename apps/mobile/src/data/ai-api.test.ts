@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { ApiProblem } from '@orbit/api/problem'
 
-import { aiFailure, type AssistantSettings, formatCost, keyLine, MAX_DAILY_TOKEN_CAP, parseDailyCap, settingsChange, testResult } from './ai-api'
+import { aiFailure, type AssistantSettings, formatCost, keyLine, MAX_DAILY_TOKEN_CAP, parseDailyCap, providerTexts, settingsChange, testResult } from './ai-api'
 
 const usage = { total: { requests: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 }, estimated_cost_usd: 0, unpriced_requests: 0 }
 const settings = (fields: Partial<AssistantSettings> = {}): AssistantSettings => ({
@@ -10,6 +10,7 @@ const settings = (fields: Partial<AssistantSettings> = {}): AssistantSettings =>
   models: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'],
   key: { set: false, last4: null, source: null },
   app_key: true,
+  gateway: false,
   usage: { today: usage, last_30_days: usage } as AssistantSettings['usage'],
   daily_token_cap: 2_000_000,
   max_daily_token_cap: 2_000_000,
@@ -50,4 +51,15 @@ test('a client error shows its own text, anything else the fallback', () => {
   expect(formatCost(0)).toBe('$0.00')
   expect(formatCost(0.004)).toBe('< $0.01')
   expect(formatCost(1.234)).toBe('$1.23')
+})
+
+test('behind a gateway the texts ask for the gateway key and call the costs estimates', () => {
+  const direct = providerTexts(settings())
+  expect(direct.keyPlaceholder).toBe('sk-ant-…')
+  expect(direct.gatewayNote).toBeNull()
+  const gateway = providerTexts(settings({ gateway: true }))
+  expect(gateway.keyPlaceholder).toBe('sk-…')
+  expect(gateway.provider).toContain('gateway')
+  expect(gateway.costLabel).toBe('Cost (estimate)')
+  expect(gateway.gatewayNote).toContain('only estimates')
 })

@@ -11,6 +11,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +25,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/coollabsio/orbit/server/internal/platform/config"
+	"github.com/coollabsio/orbit/server/internal/platform/id"
 	"github.com/coollabsio/orbit/server/internal/platform/jsonx"
 )
 
@@ -62,16 +66,64 @@ type Anthropic struct {
 	client  *http.Client
 	baseURL string
 	apiKey  string
+	// gateway: the requests go to an Anthropic-compatible gateway (WithGateway), with these headers.
+	gateway        bool
+	gatewayHeaders [][2]string
 	// sleep waits between retries; tests shorten it.
 	sleep func(ctx context.Context, d time.Duration) bool
+}
+
+// Gateway is an Anthropic-compatible gateway (LiteLLM, for one) in front of Anthropic: ORBIT_AI_ANTHROPIC_BASE_URL with
+// ORBIT_AI_GATEWAY_HEADERS and ORBIT_AI_GATEWAY_USER_HEADER. The API key is then the gateway's key.
+type Gateway struct {
+	// Headers go with every request.
+	Headers []config.GatewayHeader
+	// UserHeader carries UserHash of the member a request is for; "" for none.
+	UserHeader string
+}
+
+// UserHash is the SHA-256 of a member's id, as 64 lower-case hex digits: the gateway can count usage per member
+// without learning who it is.
+func UserHash(userID id.ID) string {
+	sum := sha256.Sum256([]byte(userID.String()))
+	return hex.EncodeToString(sum[:])
+}
+
+// WithGateway sends the requests through a gateway: with its headers (the user header for userID, when set), and
+// without Anthropic's server-side refusal fallbacks, whose "fallbacks" body field a gateway such as LiteLLM reads as
+// its own setting.
+func (a *Anthropic) WithGateway(gateway *Gateway, userID id.ID) *Anthropic {
+	if gateway == nil {
+		return a
+	}
+	a.gateway = true
+	a.gatewayHeaders = nil
+	for _, header := range gateway.Headers {
+		a.gatewayHeaders = append(a.gatewayHeaders, [2]string{header.Name, header.Value.Expose()})
+	}
+	if gateway.UserHeader != "" && !userID.IsZero() {
+		a.gatewayHeaders = append(a.gatewayHeaders, [2]string{gateway.UserHeader, UserHash(userID)})
+	}
+	return a
+}
+
+// setHeaders sets the gateway's headers first, so Ask AI's own headers win (the config refuses those names anyway).
+func (a *Anthropic) setHeaders(request *http.Request) {
+	for _, header := range a.gatewayHeaders {
+		request.Header.Set(header[0], header[1])
+	}
+	request.Header.Set("x-api-key", a.apiKey)
+	request.Header.Set("anthropic-version", anthropicVersion)
 }
 
 func NewAnthropic(client *http.Client, baseURL, apiKey string) *Anthropic {
 	return &Anthropic{client: client, baseURL: strings.TrimRight(baseURL, "/"), apiKey: apiKey, sleep: sleepCtx}
 }
 
-// String never shows the key.
-func (a *Anthropic) String() string { return fmt.Sprintf("Anthropic{%s, key: [REDACTED]}", a.baseURL) }
+// String never shows the key or the gateway's header values.
+func (a *Anthropic) String() string {
+	return fmt.Sprintf("Anthropic{%s, key: [REDACTED], gateway: %t}", a.baseURL, a.gateway)
+}
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
@@ -92,8 +144,7 @@ func (a *Anthropic) Models(ctx context.Context) ([]string, *ProviderError) {
 	if err != nil {
 		return nil, providerError(ErrNetwork, "connection failed")
 	}
-	request.Header.Set("x-api-key", a.apiKey)
-	request.Header.Set("anthropic-version", anthropicVersion)
+	a.setHeaders(request)
 	response, err := a.client.Do(request)
 	if err != nil {
 		return nil, providerError(ErrNetwork, networkDetail(err))
@@ -141,8 +192,7 @@ func (a *Anthropic) send(ctx context.Context, body map[string]any, fallbacks boo
 		if err != nil {
 			return nil, providerError(ErrNetwork, "connection failed")
 		}
-		request.Header.Set("x-api-key", a.apiKey)
-		request.Header.Set("anthropic-version", anthropicVersion)
+		a.setHeaders(request)
 		request.Header.Set("content-type", "application/json")
 		if fallbacks {
 			request.Header.Set("anthropic-beta", fallbackBeta)
@@ -182,7 +232,8 @@ func (a *Anthropic) send(ctx context.Context, body map[string]any, fallbacks boo
 // Turn streams one model turn.
 func (a *Anthropic) Turn(ctx context.Context, request *ModelRequest, deltas func(Delta)) (*ModelTurn, *ProviderError) {
 	body := requestBody(request)
-	fallbacks := supportsFallbacks(request.Model)
+	// a gateway gets no fallbacks: it would read the field as its own setting
+	fallbacks := !a.gateway && supportsFallbacks(request.Model)
 	response, failure := a.send(ctx, body, fallbacks)
 	// An account without the fallback beta: the same request without it.
 	if failure != nil && fallbacks && failure.Kind == ErrBadRequest &&

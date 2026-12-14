@@ -75,6 +75,28 @@ export function keyLine(settings: AssistantSettings): string {
   return 'No key is set: Ask AI does not work in this workspace yet.'
 }
 
+/** The texts that depend on whether the server sends Ask AI through a gateway (the web's AiPage has the same). */
+export function providerTexts(settings: AssistantSettings) {
+  if (!settings.gateway) {
+    return {
+      description: "Ask AI uses Anthropic's Claude models with this workspace's own API key. Each request is billed to that key, and what Ask AI reads for a request (tasks, docs, chat, your name and email) is sent to Anthropic. The key is stored encrypted and is never shown again; only its last four characters are.",
+      provider: 'Anthropic',
+      keyHelp: 'Create a key in the Anthropic Console (console.anthropic.com → API keys). It starts with sk-ant-.',
+      keyPlaceholder: 'sk-ant-…',
+      costLabel: 'Cost (rough)',
+      gatewayNote: null,
+    }
+  }
+  return {
+    description: "Ask AI uses Anthropic's Claude models through this server's gateway, with the key the gateway gave this workspace. Each request is billed to that key, and what Ask AI reads for a request (tasks, docs, chat, your name and email) is sent to the gateway and from there to Anthropic. The key is stored encrypted and is never shown again; only its last four characters are.",
+    provider: "Anthropic, through this server's gateway",
+    keyHelp: 'This server sends Ask AI through a gateway: enter the key the gateway gave this workspace. It starts with sk-.',
+    keyPlaceholder: 'sk-…',
+    costLabel: 'Cost (estimate)',
+    gatewayNote: "This server sends Ask AI through a gateway, so these costs are only estimates: the gateway reports the tokens, they are priced at Anthropic's list prices below, and the gateway's own bill is what counts.",
+  }
+}
+
 /** What a key test says, for the model that is picked. */
 export function testResult(result: AssistantKeyTest, model: string): string {
   if (!result.ok) return result.error ?? 'The key could not be tested.'

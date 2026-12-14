@@ -11,8 +11,9 @@ run fails until the test is fixed or listed.
 Errors outside any test (bun's ` N error`: a timer or promise that throws after its test ended, printed as
 "# Unhandled error between tests") fail the run too, unless the file they surface in and their first line are listed
 as `<file>::(unhandled error) <first line>`. bun names the file that was running when the error surfaced, which need
-not be the file it came from. Not caught: an error that surfaces after bun printed its summary (bun only exits 1),
-when every failure of the run is listed.
+not be the file it came from. Not caught, when every failure of the run is listed: an error that surfaces after bun
+printed its summary (bun only exits 1), or one that lands while a listed failing test runs (bun charges it to that
+test, so it adds no ` N error`).
 
 Used by .github/workflows/magiceverse-checks.yml from the repository root. The self-test is
 .github/scripts/magiceverse-web-tests-selftest.sh.

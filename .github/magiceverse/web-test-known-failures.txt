@@ -40,6 +40,7 @@ src/features/tasks/components/TaskTextFields.test.tsx::a GitHub issue title is r
 
 # Errors outside any test, as `<file>::(unhandled error) <first line>` (the file bun was running when the error
 # surfaced). Upstream's TasksPage tests leave waitFor timers behind after their failures, and its order-dependent
-# TaskList test (bulk due date picker, above) an assertion; in some runs they throw after the test ended.
+# TaskList test "bulk toolbar rejects more than 100 selected tasks" (above) a `toContain` assertion, which surfaces
+# after the bulk due date picker test; in some runs they throw after the test ended.
 src/features/tasks/components/TaskList.test.tsx::(unhandled error) error: expect(received).toContain(expected)
 src/features/tasks/pages/TasksPage.test.tsx::(unhandled error) TestingLibraryElementError: Unable to find role="button" and name "Close task"
