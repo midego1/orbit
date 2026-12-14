@@ -2,13 +2,15 @@ import { useState } from 'react'
 import { View } from 'react-native'
 
 import { ConfirmDialog, type ConfirmRequest } from '../../../components/settings/Dialog'
+import { CheckRow } from '../../../components/settings/ProjectPicker'
 import { Note, Select, SettingsCard, SettingsShell, WORKSPACE_NAV } from '../../../components/settings/Shell'
-import { aiFailure, type AssistantSettings, type AssistantUsage, formatCost, formatCount, keyLine, modelOptions, parseDailyCap, providerTexts, settingsChange, testResult } from '../../../data/ai-api'
+import { aiFailure, type AssistantSettings, type AssistantUsage, chatModelsToSave, formatCost, formatCount, keyLine, modelName, modelOptions, parseDailyCap, providerTexts, settingsChange, testResult } from '../../../data/ai-api'
 import { useAiSettings, useAiWrites } from '../../../hooks/ai'
 import { useOrbit } from '../../../orbit-context'
 import { Button, Input, LabelTip, Text } from '../../../ui'
 
-/** The web's Settings → AI: the workspace's Anthropic API key, the model, the daily token limit, and the usage. */
+/** The web's Settings → AI: the workspace's Anthropic API key, the model, the models members may pick per chat, the
+ * daily token limit, and the usage. */
 export default function AiScreen() {
   const { workspace } = useOrbit()
   const canManage = workspace.permissions.includes('integrations.manage')
@@ -30,7 +32,7 @@ export default function AiScreen() {
         </SettingsCard>
       ) : (
         <>
-          <KeyForm key={`${settings.data.model}:${settings.data.key.last4 ?? ''}:${settings.data.daily_token_cap}`} settings={settings.data} />
+          <KeyForm key={`${settings.data.model}:${settings.data.key.last4 ?? ''}:${settings.data.daily_token_cap}:${settings.data.allowed_models.join(',')}`} settings={settings.data} />
           <UsageCard settings={settings.data} />
         </>
       )}
@@ -41,6 +43,8 @@ export default function AiScreen() {
 function KeyForm({ settings }: { settings: AssistantSettings }) {
   const { save, remove, test } = useAiWrites()
   const [model, setModel] = useState(settings.model)
+  // the models members may pick per chat, besides the workspace's model (which is always allowed)
+  const [allowed, setAllowed] = useState(() => chatModelsToSave(settings.allowed_models, settings.model))
   const [apiKey, setApiKey] = useState('')
   const [cap, setCap] = useState(String(settings.daily_token_cap))
   // the web's toasts and test line: the last outcome
@@ -55,7 +59,7 @@ function KeyForm({ settings }: { settings: AssistantSettings }) {
       return
     }
     setMessage(undefined)
-    save.mutate(settingsChange(settings, model, parsed.cap, typed), {
+    save.mutate(settingsChange(settings, model, parsed.cap, typed, allowed), {
       onSuccess: () => {
         setApiKey('')
         setMessage({ text: 'AI settings saved.', error: false })
@@ -100,6 +104,27 @@ function KeyForm({ settings }: { settings: AssistantSettings }) {
         <View className="gap-2">
           <LabelTip label="Model" text="Sonnet suits most work. Opus is the most capable and costs about twice as much; Haiku is the fastest and cheapest." />
           <Select label="Model" value={model} options={modelOptions(settings)} onChange={setModel} />
+        </View>
+        <View className="gap-2">
+          <LabelTip
+            label="Models members may pick per chat"
+            text="Members pick one of these for a chat with the model menu in the Ask AI panel (on the web). The model above is always allowed and is what a new chat uses. If you take a model off the list, chats that use it go back to the model above on their next message, and the member is told."
+          />
+          {settings.models.map((value) => {
+            const isDefault = value === model
+            return (
+              <CheckRow
+                key={value}
+                label={`${modelName(value)}${isDefault ? " (the workspace's model)" : ''}`}
+                checked={isDefault || allowed.includes(value)}
+                muted={isDefault}
+                onPress={() => {
+                  if (isDefault) return
+                  setAllowed(allowed.includes(value) ? allowed.filter((other) => other !== value) : [...allowed, value])
+                }}
+              />
+            )
+          })}
         </View>
         <Input
           label="Daily token limit"

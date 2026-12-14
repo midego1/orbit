@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/coollabsio/orbit/server/internal/platform/db"
 	"github.com/coollabsio/orbit/server/internal/platform/id"
 	"github.com/coollabsio/orbit/server/internal/platform/timestamp"
+	"github.com/coollabsio/orbit/server/internal/testdb"
 )
 
 func (f *routeFixture) history(token, query string) ([]map[string]any, any) {
@@ -336,7 +338,8 @@ func TestTitlesFollowTheFirstMessage(t *testing.T) {
 
 // historyBackfill is the statements of the migration that made the history which fill in the title, the message
 // count and the active conversation of the conversations that existed before it.
-func historyBackfill(t *testing.T, backend db.Backend) []string {
+// historyMigration is the statements of the history migration for the backend, as the server embeds them.
+func historyMigration(t *testing.T, backend db.Backend) []string {
 	t.Helper()
 	pattern := "*_assistant_history.sql"
 	if backend == db.Postgres {
@@ -358,60 +361,92 @@ func historyBackfill(t *testing.T, backend db.Backend) []string {
 				lines = append(lines, line)
 			}
 		}
-		statement = strings.TrimSpace(strings.Join(lines, "\n"))
-		if strings.HasPrefix(statement, "UPDATE assistant_conversations\nSET") {
-			statements = append(statements, statement)
+		if statement = strings.TrimSpace(strings.Join(lines, "\n")); statement != "" {
+			statements = append(statements, strings.TrimSuffix(statement, ";"))
 		}
 	}
-	if len(statements) != 2 {
-		t.Fatalf("backfill statements %q", statements)
+	if len(statements) != 8 {
+		t.Fatalf("migration statements %q", statements)
 	}
 	return statements
 }
 
-func TestTheHistoryMigrationFillsInExistingConversations(t *testing.T) {
+// The whole history migration, on the table as it was before it (one conversation per member, a 6-hour expiry):
+// rows past the old expiry are deleted, the others get a title and a count, each member's newest becomes the active
+// one, every row is kept 30 days after its last use, and the unique index allows one active row per member.
+func TestTheHistoryMigrationKeepsLiveConversationsAndMakesTheNewestActive(t *testing.T) {
 	eachBackend(t, Options{}, func(t *testing.T, f *routeFixture) {
+		ctx := context.Background()
+		// back to the table before the migration
+		f.exec("DROP INDEX assistant_conversations_active")
+		for _, column := range []string{"title", "message_count", "active"} {
+			f.exec("ALTER TABLE assistant_conversations DROP COLUMN " + column)
+		}
+		other := testdb.Workspace(t, f.database, f.ownerID, "Beta")
 		now := timestamp.Now().Int64()
 		long := strings.Repeat("é", 100)
-		rows := []struct {
-			state     string
-			updatedAt int64
-			title     string
-			count     int64
-		}{
-			{`{"display":[{"id":"u1","role":"user","content":"  Hello\nthere\t"},{"id":"a1","role":"assistant","content":"Hi"},` +
-				`{"id":"t1","role":"tool","content":"{}"},{"id":"u2","role":"user","content":"second"}]}`, now - 2000,
-				"Hello there", 3},
-			{`{"display":[{"id":"u1","role":"user","content":"` + long + `"}]}`, now - 1000, *deriveTitle(long), 1},
-			{`{"display":[]}`, now - 3000, "", 0},
-			{`not json`, now - 4000, "", 0},
+		type row struct {
+			name, state          string
+			workspaceID, userID  id.ID
+			updatedAt, expiresAt int64
+			kept, active         bool
+			title                string
+			count                int64
 		}
-		ids := []id.ID{}
-		for _, row := range rows {
-			conversationID := id.New()
-			ids = append(ids, conversationID)
+		rows := []row{
+			{name: "the member's newest", state: `{"display":[{"id":"u1","role":"user","content":"  Hello\nthere\t"},` +
+				`{"id":"a1","role":"assistant","content":"Hi"},{"id":"t1","role":"tool","content":"{}"},` +
+				`{"id":"u2","role":"user","content":"second"}]}`, workspaceID: f.workspaceID, userID: f.memberID,
+				updatedAt: now - 1000, expiresAt: now + 60_000, kept: true, active: true, title: "Hello there", count: 3},
+			// left by a race of two New chats before the history: archived as it is
+			{name: "the member's older", state: `{"display":[{"id":"u1","role":"user","content":"` + long + `"}]}`,
+				workspaceID: f.workspaceID, userID: f.memberID, updatedAt: now - 2000, expiresAt: now + 60_000, kept: true,
+				title: *deriveTitle(long), count: 1},
+			{name: "past the old expiry", state: `{"display":[{"id":"u1","role":"user","content":"gone"}]}`,
+				workspaceID: f.workspaceID, userID: f.ownerID, updatedAt: now - 7*3_600_000, expiresAt: now - 3_600_000},
+			{name: "the owner's live one", state: `{"display":[]}`, workspaceID: f.workspaceID, userID: f.ownerID,
+				updatedAt: now - 3000, expiresAt: now + 60_000, kept: true, active: true},
+			{name: "another workspace", state: `not json`, workspaceID: other, userID: f.ownerID, updatedAt: now - 4000,
+				expiresAt: now + 60_000, kept: true, active: true},
+		}
+		ids := make([]id.ID, len(rows))
+		for i, r := range rows {
+			ids[i] = id.New()
 			f.exec("INSERT INTO assistant_conversations (id, workspace_id, user_id, state_json, created_at, updated_at, "+
-				"expires_at) VALUES ($1, $2, $3, $4, $5, $5, $6)", conversationID, f.workspaceID, f.memberID, row.state,
-				row.updatedAt, now+60_000)
+				"expires_at) VALUES ($1, $2, $3, $4, $5, $5, $6)", ids[i], r.workspaceID, r.userID, r.state, r.updatedAt,
+				r.expiresAt)
 		}
-		for _, statement := range historyBackfill(t, f.database.Backend()) {
+		for _, statement := range historyMigration(t, f.database.Backend()) {
 			f.exec(statement)
 		}
-		for i, row := range rows {
+		for i, r := range rows {
 			var title sql.NullString
-			var count, active int64
-			if err := f.database.Pool().QueryRowContext(context.Background(), "SELECT title, message_count, active "+
-				"FROM assistant_conversations WHERE id = $1", ids[i]).Scan(&title, &count, &active); err != nil {
-				t.Fatal(err)
+			var count, active, expiresAt int64
+			err := f.database.Pool().QueryRowContext(ctx, "SELECT title, message_count, active, expires_at "+
+				"FROM assistant_conversations WHERE id = $1", ids[i]).Scan(&title, &count, &active, &expiresAt)
+			if !r.kept {
+				if !errors.Is(err, sql.ErrNoRows) {
+					t.Fatalf("%s: kept (%v)", r.name, err)
+				}
+				continue
 			}
-			// the newest becomes the active one
-			wantActive := int64(0)
-			if i == 1 {
-				wantActive = 1
+			if err != nil {
+				t.Fatalf("%s: %v", r.name, err)
 			}
-			if title.String != row.title || title.Valid != (row.title != "") || count != row.count || active != wantActive {
-				t.Fatalf("row %d: %q %v %d %d", i, title.String, title.Valid, count, active)
+			if title.String != r.title || title.Valid != (r.title != "") || count != r.count || (active == 1) != r.active ||
+				expiresAt != r.updatedAt+conversationTTL {
+				t.Fatalf("%s: %q %v %d %d %d", r.name, title.String, title.Valid, count, active, expiresAt-r.updatedAt)
 			}
+		}
+		// one active conversation per member and workspace
+		if _, err := f.database.Pool().ExecContext(ctx, "UPDATE assistant_conversations SET active = 1 WHERE id = $1",
+			ids[1]); err == nil {
+			t.Fatal("a second active conversation of the member")
+		}
+		// and the server goes on from there: the member's open chat is the newest one
+		current := f.ok(f.member, http.MethodGet, f.path("/conversation"), "")["conversation"].(map[string]any)
+		if current["id"] != ids[0].String() {
+			t.Fatalf("current %v", current["id"])
 		}
 	})
 }

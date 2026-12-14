@@ -1,6 +1,6 @@
 // Ask AI's server API: the member's current conversation, their history of earlier ones (kept on the server for 30
-// days, for that member only), a new chat, Stop, and the workspace's AI settings (bring your own key, the model, the
-// daily token limit and the usage) for Settings → AI. Runs themselves go over AG-UI (`POST …/assistant/run`,
+// days, for that member only), a new chat, Stop, the chat's model, and the workspace's AI settings (bring your own key,
+// the model, the models members may pick per chat, the daily token limit and the usage) for Settings → AI. Runs themselves go over AG-UI (`POST …/assistant/run`,
 // AssistantPanel.tsx).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiClient } from '@/api/client'
@@ -14,6 +14,7 @@ import {
   getAssistantSettings,
   listAssistantConversations,
   renameAssistantConversation,
+  setAssistantChatModel,
   stopAssistantRun,
   testAssistantKey,
   updateAssistantSettings,
@@ -83,6 +84,12 @@ export async function stopConversation(workspaceId: string, conversationId: stri
   await stopAssistantRun({ client: apiClient, path: { workspace_id: workspaceId, conversation_id: conversationId }, throwOnError: true })
 }
 
+/** Picks the model of the member's open chat; the server refuses a model the workspace does not allow. */
+export async function setChatModel(workspaceId: string, conversationId: string, model: string): Promise<{ model: string; models: string[] }> {
+  const { data } = await setAssistantChatModel({ client: apiClient, path: { workspace_id: workspaceId, conversation_id: conversationId }, body: { model }, throwOnError: true })
+  return required(data)
+}
+
 /** The problem's own text for the errors this API explains (a bad key, a limit too high), else fallback. */
 export function assistantProblem(error: unknown, fallback: string): string {
   return error instanceof ApiProblem && error.status < 500 && error.detail ? error.detail : fallback
@@ -109,11 +116,11 @@ export function useAiSettings(workspaceId: string, enabled: boolean) {
 export function useSaveAiSettings(workspaceId: string) {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: async (body: { model: string; apiKey?: string; dailyTokenCap?: number }) => {
+    mutationFn: async (body: { model: string; apiKey?: string; dailyTokenCap?: number; allowedModels?: string[] }) => {
       const { data } = await updateAssistantSettings({
         client: apiClient,
         path: { workspace_id: workspaceId },
-        body: { model: body.model, api_key: body.apiKey ?? null, daily_token_cap: body.dailyTokenCap ?? null },
+        body: { model: body.model, api_key: body.apiKey ?? null, daily_token_cap: body.dailyTokenCap ?? null, allowed_models: body.allowedModels ?? null },
         throwOnError: true,
       })
       return required(data)
@@ -159,4 +166,15 @@ export const MODEL_LABELS: Record<string, string> = {
   'claude-sonnet-5-5': 'Claude Sonnet 5.5 (recommended)',
   'claude-opus-5-5': 'Claude Opus 5.5 (most capable, about twice the price)',
   'claude-haiku-5-5': 'Claude Haiku 5.5 (fastest and cheapest)',
+}
+
+/** The short name the panel shows ("Sonnet 5.5"). */
+export const MODEL_NAMES: Record<string, string> = {
+  'claude-sonnet-5-5': 'Sonnet 5.5',
+  'claude-opus-5-5': 'Opus 5.5',
+  'claude-haiku-5-5': 'Haiku 5.5',
+}
+
+export function modelName(model: string): string {
+  return MODEL_NAMES[model] ?? model
 }

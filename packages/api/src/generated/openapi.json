@@ -50704,6 +50704,134 @@
         }
       }
     },
+    "/api/v1/workspaces/{workspace_id}/assistant/conversations/{conversation_id}/model": {
+      "put": {
+        "tags": [
+          "assistant"
+        ],
+        "summary": "Pick the model of the member's open Ask AI chat",
+        "operationId": "set_assistant_chat_model",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Orbit-Contract",
+            "in": "header",
+            "description": "Frontend contract identifier. Unsupported values return contract_mismatch; current value: orbit-api-v1.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantChatModel"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_proxy_headers, invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "authentication_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "origin_forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found, conversation_gone",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "contract_mismatch",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "model_not_allowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskProblem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistantChatModelBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/v1/workspaces/{workspace_id}/assistant/conversations/{conversation_id}/stop": {
       "post": {
         "tags": [
@@ -110802,7 +110930,8 @@
           "created_at",
           "updated_at",
           "expires_at",
-          "busy"
+          "busy",
+          "model"
         ],
         "properties": {
           "id": {
@@ -110845,6 +110974,10 @@
           },
           "busy": {
             "type": "boolean"
+          },
+          "model": {
+            "type": "string",
+            "description": "The model this chat's next run uses: the member's pick while the workspace allows it, else the workspace's model"
           }
         }
       },
@@ -110971,6 +111104,7 @@
           "provider",
           "model",
           "models",
+          "allowed_models",
           "key",
           "app_key",
           "gateway",
@@ -110991,6 +111125,13 @@
             "items": {
               "type": "string"
             }
+          },
+          "allowed_models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The models members may pick per chat: the workspace's model first, then the others an admin allowed"
           },
           "key": {
             "type": "object",
@@ -111082,6 +111223,17 @@
             "format": "int64",
             "minimum": 1,
             "maximum": 1000000000
+          },
+          "allowed_models": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 3,
+            "description": "The other offered models members may pick per chat; absent or null keeps them."
           }
         }
       },
@@ -111091,7 +111243,8 @@
           "conversation",
           "setup",
           "can_manage",
-          "model"
+          "model",
+          "models"
         ],
         "properties": {
           "conversation": {
@@ -111116,7 +111269,15 @@
             "type": "boolean"
           },
           "model": {
-            "type": "string"
+            "type": "string",
+            "description": "The workspace's model"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The models a member may pick for a chat: the workspace's model first"
           }
         }
       },
@@ -143281,6 +143442,38 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "AssistantChatModelBody": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "One of the workspace's allowed models; null: the workspace's model"
+          }
+        }
+      },
+      "AssistantChatModel": {
+        "type": "object",
+        "required": [
+          "model",
+          "models"
+        ],
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "The model this chat's next run uses"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The models a member may pick for a chat: the workspace's model first"
           }
         }
       }

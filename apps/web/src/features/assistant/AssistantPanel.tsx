@@ -2,10 +2,12 @@
 // the panel loads the open one, mounts the AG-UI runtime on it and streams runs from `POST …/run`. The server stores a
 // waiting change with its exact arguments; the approval card only answers approve or decline, so a reload shows the
 // same card. The history (clock button) lists earlier chats; one opens read-only from its stored messages and cards,
-// and Continue makes it the open chat again (its old approvals have expired on the server).
+// and Continue makes it the open chat again (its old approvals have expired on the server). The header's model menu
+// picks the open chat's model among those the workspace allows.
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { HttpAgent } from '@ag-ui/client'
 import {
   AssistantRuntimeProvider,
@@ -31,7 +33,8 @@ import { useAllStatuses, useProjects } from '@/features/tasks/api/projects'
 import { assistantUi, useAssistantUi } from './assistantStore'
 import { useFollowGuard } from './followGuard'
 import { CONTRACT_ID } from '@/api/client'
-import { assistantKeys, assistantProblem, assistantRunUrl, continueConversation, fetchAssistantStatus, openConversation, startConversation, stopConversation, type AssistantConversation, type AssistantStatus, type ConversationSummary } from './api'
+import { assistantKeys, assistantProblem, assistantRunUrl, continueConversation, fetchAssistantStatus, modelName, openConversation, setChatModel, startConversation, stopConversation, type AssistantConversation, type AssistantStatus, type ConversationSummary } from './api'
+import { ChatModelPicker, type ChatModels } from './ChatModelPicker'
 import { AssistantHistory } from './AssistantHistory'
 import { chatTitle } from './history'
 import { PreviewCard, ResultCard, SummaryCard } from './AssistantCards'
@@ -153,6 +156,28 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
     setSwitchError(null)
     setView({ kind: 'chat' })
   }
+  // the chat's model, as the server stored it (a pick it refuses changes nothing)
+  function setModel(model: string) {
+    client.setQueryData<AssistantStatus>(key, (old) => (old?.conversation ? { ...old, conversation: { ...old.conversation, model } } : old))
+  }
+  const open = conversation
+  const chatModels: ChatModels = {
+    model: open.model,
+    models: status.data.models,
+    onPick: (model) => {
+      if (model === open.model) return
+      setChatModel(workspace.id, open.id, model)
+        .then((picked) => {
+          setModel(picked.model)
+          client.setQueryData<AssistantStatus>(key, (old) => (old ? { ...old, models: picked.models } : old))
+          toast.success(`This chat now uses ${modelName(picked.model)}`)
+        })
+        .catch((error: unknown) => {
+          toast.error(assistantProblem(error, 'The model could not be changed.'))
+          void status.refetch()
+        })
+    },
+  }
   return (
     <>
       {/* the chat stays mounted under the history, so a run that works keeps streaming */}
@@ -161,6 +186,12 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
           key={conversation.id}
           workspaceId={workspace.id}
           conversation={conversation}
+          chatModels={chatModels}
+          onModelFallback={(model, previous) => {
+            setModel(model)
+            void status.refetch()
+            toast.info(`${modelName(previous)} is no longer allowed in this workspace, so this chat now uses ${modelName(model)}.`)
+          }}
           onClose={onClose}
           onNewChat={() => void newChat()}
           onHistory={() => setView({ kind: 'history' })}
@@ -275,9 +306,12 @@ function EarlierConversation({ workspaceId, id, onClose, onBack, onContinue, onA
 
 type Earlier = { onBack: () => void; onContinue: () => Promise<void>; error: string | null }
 
-function ConversationRuntime({ workspaceId, conversation, onClose, onNewChat, onHistory, onGone, earlier }: {
+function ConversationRuntime({ workspaceId, conversation, chatModels, onModelFallback, onClose, onNewChat, onHistory, onGone, earlier }: {
   workspaceId: string
   conversation: AssistantConversation
+  /** The open chat's model and the allowed ones (none for an earlier, read-only conversation). */
+  chatModels?: ChatModels
+  onModelFallback?: (model: string, previous: string) => void
   onClose: () => void
   onNewChat: () => void
   onHistory?: () => void
@@ -290,6 +324,22 @@ function ConversationRuntime({ workspaceId, conversation, onClose, onNewChat, on
     () => new HttpAgent({ url: assistantRunUrl(workspaceId), threadId: conversation.id, headers: { 'X-Orbit-Contract': CONTRACT_ID } }),
     [workspaceId, conversation.id],
   )
+  // the server says once when an admin took this chat's model off the list
+  const fallback = useRef(onModelFallback)
+  useEffect(() => {
+    fallback.current = onModelFallback
+  })
+  useEffect(() => {
+    if (earlier) return
+    const subscription = agent.subscribe({
+      onCustomEvent: ({ event }) => {
+        if (event.name !== 'orbit.model_fallback') return
+        const value = event.value as { model?: unknown; previous?: unknown } | null
+        if (typeof value?.model === 'string' && typeof value.previous === 'string') fallback.current?.(value.model, value.previous)
+      },
+    })
+    return () => subscription.unsubscribe()
+  }, [agent, earlier])
   // The server owns the conversation: the panel reads it once and never writes it back.
   const history = useMemo<ThreadHistoryAdapter>(
     () => ({
@@ -318,6 +368,7 @@ function ConversationRuntime({ workspaceId, conversation, onClose, onNewChat, on
     <AssistantRuntimeProvider runtime={runtime}>
       <ReadOnlyContext value={!!earlier}>
         <Thread
+          chatModels={earlier ? undefined : chatModels}
           onClose={onClose}
           onNewChat={onNewChat}
           onHistory={onHistory}
@@ -365,7 +416,8 @@ function isWaiting(approval: { approved?: boolean; resolution?: string } | undef
   return !!approval && approval.approved === undefined && !approval.resolution
 }
 
-function Thread({ onClose, onNewChat, onHistory, earlier, runError, clearError, onStop }: {
+function Thread({ chatModels, onClose, onNewChat, onHistory, earlier, runError, clearError, onStop }: {
+  chatModels?: ChatModels
   onClose: () => void
   onNewChat: () => void
   onHistory?: () => void
@@ -454,6 +506,7 @@ function Thread({ onClose, onNewChat, onHistory, earlier, runError, clearError, 
 
   const tools = earlier ? null : (
     <>
+      {chatModels ? <ChatModelPicker chatModels={chatModels} disabled={running} /> : null}
       <Tip label={follow ? 'Follow along is on: the page goes where Ask AI works' : 'Follow along is off: Ask AI shows a link instead'}>
         <Button variant="ghost" size="icon-sm" aria-label="Follow along" aria-pressed={follow} className={cn(follow ? 'text-foreground' : 'text-muted-foreground')} onClick={() => assistantUi.setFollow(!follow)}>
           {follow ? <Eye /> : <EyeSlash />}

@@ -15,10 +15,10 @@ export async function aiSettings(client: OrbitClient, workspaceId: string): Prom
   return (await getAssistantSettings({ client, path: { workspace_id: workspaceId }, throwOnError: true })).data
 }
 
-export type AiSettingsChange = { model: string; apiKey?: string; dailyTokenCap?: number }
+export type AiSettingsChange = { model: string; apiKey?: string; dailyTokenCap?: number; allowedModels?: string[] }
 
 export async function saveAiSettings(client: OrbitClient, workspaceId: string, change: AiSettingsChange): Promise<AssistantSettings> {
-  const body = { model: change.model, api_key: change.apiKey ?? null, daily_token_cap: change.dailyTokenCap ?? null }
+  const body = { model: change.model, api_key: change.apiKey ?? null, daily_token_cap: change.dailyTokenCap ?? null, allowed_models: change.allowedModels ?? null }
   return (await updateAssistantSettings({ client, path: { workspace_id: workspaceId }, body, throwOnError: true })).data
 }
 
@@ -35,6 +35,20 @@ export const MODEL_LABELS: Record<string, string> = {
   'claude-sonnet-5-5': 'Claude Sonnet 5.5 (recommended)',
   'claude-opus-5-5': 'Claude Opus 5.5 (most capable, about twice the price)',
   'claude-haiku-5-5': 'Claude Haiku 5.5 (fastest and cheapest)',
+}
+
+/** The short name of a model ("Sonnet 5.5"), as the web's chat model menu shows it. */
+export const MODEL_NAMES: Record<string, string> = {
+  'claude-sonnet-5-5': 'Sonnet 5.5',
+  'claude-opus-5-5': 'Opus 5.5',
+  'claude-haiku-5-5': 'Haiku 5.5',
+}
+
+export const modelName = (model: string) => MODEL_NAMES[model] ?? model
+
+/** The models members may pick per chat besides the workspace's model (always allowed), each once. */
+export function chatModelsToSave(models: string[], workspaceModel: string): string[] {
+  return models.filter((model, index) => model !== workspaceModel && models.indexOf(model) === index)
 }
 
 export const modelOptions = (settings: AssistantSettings) => settings.models.map((value) => ({ value, label: MODEL_LABELS[value] ?? value }))
@@ -63,9 +77,15 @@ export function parseDailyCap(text: string, settings: AssistantSettings, keyType
   return { cap }
 }
 
-/** What a save sends: an unchanged limit is left out, so a workspace on the default keeps following the server's default. */
-export function settingsChange(settings: AssistantSettings, model: string, cap: number, typedKey: string): AiSettingsChange {
-  return { model, ...(cap !== settings.daily_token_cap ? { dailyTokenCap: cap } : {}), ...(typedKey ? { apiKey: typedKey } : {}) }
+/** What a save sends: an unchanged limit is left out, so a workspace on the default keeps following the server's default.
+ * `allowed` (the models members may pick per chat) is sent whole when given. */
+export function settingsChange(settings: AssistantSettings, model: string, cap: number, typedKey: string, allowed?: string[]): AiSettingsChange {
+  return {
+    model,
+    ...(allowed ? { allowedModels: chatModelsToSave(allowed, model) } : {}),
+    ...(cap !== settings.daily_token_cap ? { dailyTokenCap: cap } : {}),
+    ...(typedKey ? { apiKey: typedKey } : {}),
+  }
 }
 
 /** The line above the form: which key Ask AI uses. */
