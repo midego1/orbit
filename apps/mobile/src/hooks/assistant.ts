@@ -56,13 +56,18 @@ export function useAssistantChat(conversation: api.AssistantConversation, page: 
     setThread((old) => ({ ...storedThread(conversation), error: old.error, fallback: old.fallback }))
   }, [conversation])
 
-  // the server still runs the chat and no stream here shows it: read it again until the run ends or waits
+  // the server still runs the chat and no stream here shows it: read it again until the run ends or waits. The next
+  // read is set after each read has answered (`polls`), not when the data changes: between two of the server's saves
+  // a read returns the same conversation, and React Query then keeps the same object
   const remote = conversation.busy && !busy.current
+  const [polls, setPolls] = useState(0)
   useEffect(() => {
     if (!remote) return
-    const timer = setTimeout(refresh, BUSY_POLL_MS)
+    const timer = setTimeout(() => {
+      void queryClient.invalidateQueries({ queryKey: api.assistantKeys.status(workspaceId) }).finally(() => setPolls((count) => count + 1))
+    }, BUSY_POLL_MS)
     return () => clearTimeout(timer)
-  }, [remote, conversation, refresh])
+  }, [remote, conversation, polls, queryClient, workspaceId])
 
   const start = useCallback(
     async (body: unknown, before: (thread: Thread) => Thread): Promise<void> => {
