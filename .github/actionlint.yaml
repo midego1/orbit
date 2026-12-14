@@ -1,0 +1,6 @@
+# The Boat CI labels of the magiceverse workflows (docs/MAGICEVERSE.md).
+self-hosted-runner:
+  labels:
+    - boat-small
+    - boat
+    - boat-large

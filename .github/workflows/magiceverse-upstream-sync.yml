@@ -1,0 +1,215 @@
+name: Magiceverse upstream sync
+
+# Every day: merge coollabsio/orbit into a branch sync/upstream-<date>, run the checks, and open (or update) a
+# pull request into `magiceverse`. On a merge conflict, red checks or a refused push it opens (or updates) the issue
+# "Upstream sync needs attention" instead, also when the pull request cannot be opened. It never pushes to `magiceverse`, never force-pushes and never merges.
+# See docs/MAGICEVERSE.md.
+#
+# What it merges: the newest stable upstream release tag vX.Y.Z (default), or upstream main when the repository
+# variable MAGICEVERSE_UPSTREAM_TRACK is `main` (or a manual run chooses it).
+#
+# A schedule runs only from the default branch of the repository: the workflow must be on it.
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      track:
+        description: "What to merge: release (the newest vX.Y.Z tag) or main; variable: MAGICEVERSE_UPSTREAM_TRACK, else release"
+        type: choice
+        options: [variable, release, main]
+        default: variable
+
+concurrency:
+  group: magiceverse-upstream-sync
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  BASE: magiceverse
+  ISSUE_TITLE: Upstream sync needs attention
+
+jobs:
+  merge:
+    runs-on: boat-small
+    timeout-minutes: 15
+    permissions:
+      contents: write # pushes the sync branch, never magiceverse
+      pull-requests: read # finds the open sync pull request
+    outputs:
+      state: ${{ steps.sync.outputs.state }}
+      branch: ${{ steps.sync.outputs.branch }}
+      sha: ${{ steps.sync.outputs.sha }}
+      upstream_short: ${{ steps.sync.outputs.upstream_short }}
+      upstream_version: ${{ steps.sync.outputs.upstream_version }}
+      upstream_release: ${{ steps.sync.outputs.upstream_release }}
+      upstream_name: ${{ steps.sync.outputs.upstream_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE }}
+          fetch-depth: 0
+      - name: Find the open sync pull request
+        id: open
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # only a pull request that this workflow opened: a person's sync/upstream-* branch is left alone
+          branch=$(gh pr list --repo "$GITHUB_REPOSITORY" --base "$BASE" --state open --limit 100 \
+            --json headRefName,isCrossRepository,author \
+            --jq '[.[] | select((.isCrossRepository | not) and (.headRefName | startswith("sync/upstream-"))
+              and (.author.login == "app/github-actions" or .author.login == "github-actions[bot]"))][0].headRefName // ""')
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "Open sync branch: ${branch:-none}"
+      - name: Merge coollabsio/orbit (its newest release, or main)
+        id: sync
+        env:
+          EXISTING_BRANCH: ${{ steps.open.outputs.branch }}
+          UPSTREAM_TRACK: ${{ (inputs.track && inputs.track != 'variable') && inputs.track || vars.MAGICEVERSE_UPSTREAM_TRACK || 'release' }}
+          REPORT_DIR: ${{ runner.temp }}/sync-report
+        run: |
+          # run a copy: the merge rewrites the working tree
+          cp .github/scripts/magiceverse-upstream-sync.sh "$RUNNER_TEMP/sync.sh"
+          bash "$RUNNER_TEMP/sync.sh"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: sync-report
+          path: ${{ runner.temp }}/sync-report/report.md
+          if-no-files-found: ignore
+          retention-days: 14
+
+  checks:
+    needs: merge
+    if: needs.merge.outputs.state == 'merged'
+    uses: ./.github/workflows/magiceverse-checks.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ needs.merge.outputs.sha }}
+      image: true
+
+  pull-request:
+    needs: [merge, checks]
+    if: needs.merge.outputs.state == 'merged' && needs.checks.result == 'success'
+    runs-on: boat-small
+    timeout-minutes: 10
+    permissions:
+      pull-requests: write # opens or updates the sync pull request
+      statuses: write # marks the merge commit with the result of the checks
+      issues: write # closes the sync issue once a merge goes through
+      actions: write # starts magiceverse-build on the sync branch, for the required checks of the pull request
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sync-report
+          path: ${{ runner.temp }}/sync-report
+      - name: Open or update the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ needs.merge.outputs.branch }}
+          SHA: ${{ needs.merge.outputs.sha }}
+          UPSTREAM_SHORT: ${{ needs.merge.outputs.upstream_short }}
+          UPSTREAM_VERSION: ${{ needs.merge.outputs.upstream_version }}
+          UPSTREAM_RELEASE: ${{ needs.merge.outputs.upstream_release }}
+          UPSTREAM_NAME: ${{ needs.merge.outputs.upstream_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          body="$RUNNER_TEMP/body.md"
+          {
+            cat "$RUNNER_TEMP/sync-report/report.md"
+            echo
+            echo "Checks: passed on \`${SHA::7}\` in [this run]($RUN_URL) (server on SQLite and Postgres, web, packages, mobile types, amd64 image smoke test). The commit status \`magiceverse/upstream-sync\` links to that run, and the sync starts *Magiceverse build* on the branch for the usual checks."
+            echo
+            echo "Review it, then merge with **Create a merge commit** (never squash or rebase: the next sync merges on top of upstream's history). The merge builds and publishes \`ghcr.io/midego1/orbit:magiceverse\`."
+          } > "$body"
+          if [ "$UPSTREAM_NAME" = "$UPSTREAM_RELEASE" ]; then
+            title="Merge coollabsio/orbit $UPSTREAM_NAME ($UPSTREAM_SHORT)"
+          else
+            title="Merge coollabsio/orbit $UPSTREAM_NAME ($UPSTREAM_SHORT, $UPSTREAM_VERSION, after release $UPSTREAM_RELEASE)"
+          fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success \
+            -f context=magiceverse/upstream-sync -f description="Checks passed" -f target_url="$RUN_URL" > /dev/null
+          number=$(gh pr list --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$BRANCH" --state open \
+            --json number,author --jq '[.[] | select((.author.login == "app/github-actions" or .author.login == "github-actions[bot]"))][0].number // ""')
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$body"
+            gh pr comment "$number" --repo "$GITHUB_REPOSITORY" --body "Updated to coollabsio/orbit \`$UPSTREAM_NAME\` at \`$UPSTREAM_SHORT\` ($UPSTREAM_VERSION, release $UPSTREAM_RELEASE); checks passed in [run]($RUN_URL)."
+          elif ! gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$BRANCH" --title "$title" --body-file "$body"; then
+            # the job fails, and the issue job reports the branch
+            echo "::error::The pull request for $BRANCH could not be opened (is \"Allow GitHub Actions to create and approve pull requests\" on?)"
+            exit 1
+          fi
+          # A pull request that GITHUB_TOKEN opens or updates starts no workflow, but a dispatch does: the pull request
+          # then gets the same checks as any other (the ones the branch protection of magiceverse requires).
+          if ! gh workflow run magiceverse-build.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"; then
+            echo "::warning::magiceverse-build could not be started on $BRANCH: start it by hand (Actions → Magiceverse build → Run workflow)"
+          fi
+          issue=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$ISSUE_TITLE\"" \
+            --json number,title,author \
+            --jq "[.[] | select(.title == \"$ISSUE_TITLE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\"))][0].number // \"\"")
+          if [ -n "$issue" ]; then
+            gh issue close "$issue" --repo "$GITHUB_REPOSITORY" \
+              --comment "The sync went through: \`$BRANCH\` at \`${SHA::7}\` passed its checks ([run]($RUN_URL))."
+          fi
+
+  issue:
+    needs: [merge, checks, pull-request]
+    if: >-
+      always() && (needs.merge.result == 'failure'
+      || needs.merge.outputs.state == 'conflict'
+      || needs.merge.outputs.state == 'push-failed'
+      || (needs.merge.outputs.state == 'merged' && needs.checks.result == 'failure')
+      || needs.pull-request.result == 'failure')
+    runs-on: boat-small
+    timeout-minutes: 10
+    permissions:
+      issues: write # opens or updates the sync issue
+      statuses: write # marks the merge commit when its checks failed
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: sync-report
+          path: ${{ runner.temp }}/sync-report
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE_RESULT: ${{ needs.merge.result }}
+          STATE: ${{ needs.merge.outputs.state }}
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          PR_RESULT: ${{ needs.pull-request.result }}
+          BRANCH: ${{ needs.merge.outputs.branch }}
+          SHA: ${{ needs.merge.outputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          report="$RUNNER_TEMP/sync-report/report.md"
+          body="$RUNNER_TEMP/body.md"
+          {
+            echo "The daily merge of coollabsio/orbit into \`$BASE\` needs a person ([run]($RUN_URL), $(date -u '+%Y-%m-%d %H:%M UTC'))."
+            echo
+            if [ "$MERGE_RESULT" = failure ]; then
+              echo "The merge job itself failed: see the run."
+            elif [ "$PR_RESULT" = failure ]; then
+              echo "The merge went through, \`$BRANCH\` (\`${SHA::7}\`) was pushed and its checks passed, but the pull request could not be opened or updated (see the run). When the run says that GitHub Actions is not permitted to create pull requests, turn on Settings → Actions → General → **Allow GitHub Actions to create and approve pull requests** (docs/MAGICEVERSE.md), or open it by hand: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$BASE...$BRANCH"
+              echo
+            elif [ "$STATE" = merged ]; then
+              echo "The merge went through and \`$BRANCH\` (\`${SHA::7}\`) was pushed, but the checks failed ($CHECKS_RESULT), so no pull request was opened. Fix the branch (or upstream's change) and open a pull request into \`$BASE\` by hand, or wait for the next run."
+              echo
+            fi
+            if [ -s "$report" ]; then cat "$report"; fi
+          } > "$body"
+          if [ "$STATE" = merged ] && [ "$CHECKS_RESULT" = failure ] && [ -n "$SHA" ]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=failure \
+              -f context=magiceverse/upstream-sync -f description="Checks failed" -f target_url="$RUN_URL" > /dev/null
+          fi
+          issue=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$ISSUE_TITLE\"" \
+            --json number,title,author \
+            --jq "[.[] | select(.title == \"$ISSUE_TITLE\" and (.author.login == \"app/github-actions\" or .author.login == \"github-actions[bot]\"))][0].number // \"\"")
+          if [ -n "$issue" ]; then
+            gh issue edit "$issue" --repo "$GITHUB_REPOSITORY" --body-file "$body"
+            gh issue comment "$issue" --repo "$GITHUB_REPOSITORY" --body "Still blocked in [run]($RUN_URL) (state: ${STATE:-merge job failed}, checks: ${CHECKS_RESULT:-none}, pull request: ${PR_RESULT:-none})."
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$ISSUE_TITLE" --body-file "$body"
+          fi
