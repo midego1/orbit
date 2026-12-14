@@ -30,7 +30,7 @@ const interrupt = {
 }
 
 const stored = [
-  { id: 'user-1', role: 'user', content: 'What is assigned to me?', metadata: { mentionsDropped: 2 } },
+  { id: 'user-1', role: 'user', content: 'What is assigned to me?', metadata: { mentionsDropped: 2, mentions: [{ kind: 'person', token: 'Ada' }, { kind: 'script', token: 'x' }] } },
   { id: 'msg-1', role: 'assistant', content: 'Let me look.', toolCalls: [{ id: 'call-1', type: 'function', function: { name: 'list_tasks', arguments: '{"assignee":"me"}' } }] },
   { id: 'tool-call-1', role: 'tool', toolCallId: 'call-1', content: '{"items":[]}' },
   {
@@ -60,6 +60,8 @@ describe('fromStored', () => {
       ['msg-2', 'assistant'],
     ])
     expect(thread.messages[0]!.mentionsDropped).toBe(2)
+    // only the kinds Orbit has: the chips of the message
+    expect(thread.messages[0]!.mentions).toEqual([{ kind: 'person', token: 'Ada' }])
     expect(thread.messages[1]!.parts[0]).toEqual({ kind: 'text', text: 'Let me look.' })
     expect(call(thread, 'call-1')).toMatchObject({ tool: 'list_tasks', args: { assignee: 'me' }, result: '{"items":[]}' })
     expect(call(thread, 'call-2').result).toBeUndefined()
@@ -200,6 +202,11 @@ describe('runBody', () => {
       { description: 'mentions', value: '[]' },
     ])
     expect('resume' in body).toBe(false)
+  })
+  test('a message with mentions sends them as the composer serialized them; an answer sends none', () => {
+    const mentions = JSON.stringify([{ kind: 'task', id: 't1', token: 'ENG-1' }])
+    expect(runBody('conv', 'run', '/', { message: { id: 'u1', text: 'See @ENG-1', mentions } }).context[2]).toEqual({ description: 'mentions', value: mentions })
+    expect(runBody('conv', 'run', '/', { answer: { interruptId: 'i', approved: false } }).context[2]).toEqual({ description: 'mentions', value: '[]' })
   })
   test('an answer: only the interrupt id and the decision, never values', () => {
     expect(runBody('conv', 'run', '/', { answer: { interruptId: 'i', approved: true, items: ['a', 'b'] } })).toMatchObject({

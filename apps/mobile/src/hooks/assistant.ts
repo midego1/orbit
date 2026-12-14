@@ -1,9 +1,10 @@
 /** Ask AI on the phone: the member's open chat (`data/assistant-api.ts`) and the runs on it (`data/assistant.ts`). */
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { applyEvent, deriveRun, fromStored, runBody, withAnswer, withUserMessage, type RunAnswer, type Thread } from '../data/assistant'
 import * as api from '../data/assistant-api'
+import { type Mention, serializeMentions } from '../data/assistant-composer'
 import { useOrbit } from '../orbit-context'
 
 /**
@@ -115,13 +116,14 @@ export function useAssistantChat(conversation: api.AssistantConversation, page: 
     if (thread.error?.code === 'conversation_gone' || thread.fallback) refresh()
   }, [thread.error?.code, thread.fallback, refresh])
 
-  /** Sends a message; false when the chat cannot take one now. */
+  /** Sends a message with the mentions still named in it (`mentionsToSend`); false when the chat cannot take one now. */
   const send = useCallback(
-    (text: string): boolean => {
+    (text: string, mentions: readonly Mention[] = []): boolean => {
       const message = text.trim()
       if (!message || busy.current || thread.interrupt) return false
       const id = newId('user')
-      void start(runBody(conversation.id, newId('run'), page, { message: { id, text: message } }), (old) => withUserMessage(old, id, message))
+      const shown = mentions.map((mention) => ({ kind: mention.kind, token: mention.label }))
+      void start(runBody(conversation.id, newId('run'), page, { message: { id, text: message, mentions: serializeMentions(mentions) } }), (old) => withUserMessage(old, id, message, shown))
       return true
     },
     [conversation.id, page, start, thread.interrupt],
@@ -153,10 +155,41 @@ export function useAssistantChat(conversation: api.AssistantConversation, page: 
   return { thread, run, send, answer, stop, undo, clearError }
 }
 
+/** The member's earlier chats, newest use first, a page at a time. */
+export function useAssistantHistory() {
+  const { client, workspaceId } = useOrbit()
+  return useInfiniteQuery({
+    queryKey: api.assistantKeys.history(workspaceId),
+    queryFn: ({ pageParam }) => api.listConversations(client, workspaceId, pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.next_cursor,
+    refetchOnWindowFocus: false,
+  })
+}
+
+/** An earlier chat with its stored messages, read again each time it opens. */
+export function useEarlierChat(id: string) {
+  const { client, workspaceId } = useOrbit()
+  return useQuery({ queryKey: api.assistantKeys.conversation(workspaceId, id), queryFn: () => api.openConversation(client, workspaceId, id), refetchOnWindowFocus: false, gcTime: 0 })
+}
+
+/** Makes `conversation` the open chat on this screen and the next (the history lists it as the current one). */
+export function useShowConversation() {
+  const { workspaceId } = useOrbit()
+  const queryClient = useQueryClient()
+  return useCallback(
+    (conversation: api.AssistantConversation) => {
+      queryClient.setQueryData<api.AssistantStatus>(api.assistantKeys.status(workspaceId), (old) => (old ? { ...old, conversation } : old))
+      void queryClient.invalidateQueries({ queryKey: api.assistantKeys.history(workspaceId) })
+    },
+    [queryClient, workspaceId],
+  )
+}
+
 /** Starts a new chat; the open one moves to the history. */
 export function useNewChat() {
   const { client, workspaceId } = useOrbit()
-  const queryClient = useQueryClient()
+  const show = useShowConversation()
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
   const start = useCallback(async () => {
@@ -164,13 +197,12 @@ export function useNewChat() {
     setPending(true)
     setError(null)
     try {
-      const conversation = await api.startConversation(client, workspaceId)
-      queryClient.setQueryData<api.AssistantStatus>(api.assistantKeys.status(workspaceId), (old) => (old ? { ...old, conversation } : old))
+      show(await api.startConversation(client, workspaceId))
     } catch (failure) {
       setError(api.assistantProblem(failure, 'A new chat could not be started.'))
     } finally {
       setPending(false)
     }
-  }, [client, workspaceId, queryClient, pending])
+  }, [client, workspaceId, show, pending])
   return { start, error, pending, clearError: () => setError(null) }
 }

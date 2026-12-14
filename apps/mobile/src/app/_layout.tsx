@@ -124,6 +124,8 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
         <Stack.Screen name="chat/browse" />
         <Stack.Screen name="search" options={{ animation: 'fade' }} />
         <Stack.Screen name="assistant" />
+        <Stack.Screen name="assistant-history/index" />
+        <Stack.Screen name="assistant-history/[id]" />
         <Stack.Screen name="mail/compose" options={{ presentation: 'fullScreenModal' }} />
         {/* a pull request opens over the tab it came from (chat, inbox, a task), like the web's overlay */}
         <Stack.Screen name="pulls" options={{ presentation: 'fullScreenModal' }} />
