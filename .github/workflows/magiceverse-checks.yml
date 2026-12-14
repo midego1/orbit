@@ -110,8 +110,10 @@ jobs:
       - name: Web build (tsc -b and vite)
         working-directory: apps/web
         run: bun run build
-      - name: Web tests (fail on a failure that upstream does not have)
-        run: bash .github/scripts/magiceverse-web-tests.sh
+      - name: Self-test of the web test gate
+        run: bash .github/scripts/magiceverse-web-tests-selftest.sh
+      - name: Web tests (fail on every failure that is not listed)
+        run: python3 -I .github/scripts/magiceverse-web-tests.py
       - name: packages/api tests
         working-directory: packages/api
         run: bun run test
@@ -143,16 +145,35 @@ jobs:
       - name: Read the Orbit version
         id: version
         run: echo "version=$(bash scripts/version.sh)" >> "$GITHUB_OUTPUT"
+      - name: Pin the base images by digest
+        id: base
+        run: bash .github/scripts/magiceverse-base-images.sh
       - name: Build the image (not pushed)
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64
-          build-args: ORBIT_VERSION=${{ steps.version.outputs.version }}
+          build-args: |
+            ORBIT_VERSION=${{ steps.version.outputs.version }}
+            BUILDKIT_SYNTAX=${{ steps.base.outputs.syntax }}
+          build-contexts: ${{ steps.base.outputs.contexts }}
+          provenance: mode=min
           tags: orbit:check
           load: true
           push: false
           cache-from: type=gha,scope=magiceverse-amd64
+      - name: The build used the pinned base images
+        env:
+          METADATA: ${{ steps.build.outputs.metadata }}
+        run: |
+          missing=0
+          while read -r first second; do
+            case "$first" in "" | \#*) continue ;; esac
+            pin=${second:-$first}
+            if ! grep -qF "${pin##*@}" <<< "$METADATA"; then echo "::error::$pin is not in the build's provenance"; missing=1; fi
+          done < .github/magiceverse/base-images.txt
+          [ "$missing" = 0 ] || { echo "$METADATA"; exit 1; }
       - name: Smoke test
         run: |
           docker run --rm orbit:check --help > /dev/null

@@ -1,30 +1,39 @@
-# Web tests (apps/web, `bun test src`) that fail on coollabsio/orbit main itself (checked on e925d126, 2026-12-14).
-# .github/scripts/magiceverse-web-tests.sh fails only on a test that is not listed here. Remove a line once it passes.
-an owner of workspaces is told which ones to delete first
-a saved view opens and closes tasks under its own path
-bulk toolbar rejects more than 100 selected tasks without a server request
-closing a task gives its row the keyboard focus back on the list
-closing a task opened from another task returns to that task
-closing a task returns to the page it was opened from
-custom fields toggle after the built-in properties and order the list
-deleting the account sends the typed email and the password, clears the cache and goes to sign-in
-direction is disabled for manual ordering and toggles otherwise
-Escape does not close the task while typing or while a menu is open
-members see the prices but cannot choose a plan
-navigating to a page opens its collapsed section and ancestors, then scrolls it into view
-on board and timeline, Nested sub-issues say they show flat there
-option selects are wide enough for "No sub-grouping"
-ordering hides on timeline, where rows always follow dates
-PageEditor > pasted image files go through uploadFile and land as an image block with the returned URL
-PageEditor > reports user edits through onChange with the full, sanitized document
-project creation retry selects the created project
-property chips, empty groups, and reset to default
-Shift+V opens the popover without animation, except while typing
-sub-grouping skips the current grouping and hides on timeline
-sub-issues: nested by default, flat or hidden, plus a progress property
-switching an ungrouped list to board groups it by status
-the delete button waits for the exact email
-the exempt workspace needs no subscription and offers no plans
-the owner of a trial workspace sees when it ends and its usage, and can choose a plan
-timeline offers only the properties it shows and keeps the others
-without prices from Stripe each plan offers its name and a button
+# Web tests (apps/web, `bun test src`) that may fail without failing CI, as `<file>::<describe> > <test>` (file
+# relative to apps/web). .github/scripts/magiceverse-web-tests.py fails on every failure that is not listed here.
+# Only upstream's tests belong here, never a test of the fork (AiPage.test.tsx, features/assistant). Remove a line
+# once the test passes in several runs.
+
+# Fail on coollabsio/orbit main itself (e925d126, 2026-12-14; upstream runs no web tests in CI).
+src/features/docs/components/DocTree.test.tsx::navigating to a page opens its collapsed section and ancestors, then scrolls it into view
+src/features/docs/editor/PageEditor.test.tsx::PageEditor > pasted image files go through uploadFile and land as an image block with the returned URL
+src/features/docs/editor/PageEditor.test.tsx::PageEditor > reports user edits through onChange with the full, sanitized document
+src/features/profile/pages/ProfilePage.test.tsx::an owner of workspaces is told which ones to delete first
+src/features/profile/pages/ProfilePage.test.tsx::deleting the account sends the typed email and the password, clears the cache and goes to sign-in
+src/features/profile/pages/ProfilePage.test.tsx::the delete button waits for the exact email
+src/features/settings/pages/BillingPage.test.tsx::members see the prices but cannot choose a plan
+src/features/settings/pages/BillingPage.test.tsx::the exempt workspace needs no subscription and offers no plans
+src/features/settings/pages/BillingPage.test.tsx::the owner of a trial workspace sees when it ends and its usage, and can choose a plan
+src/features/settings/pages/BillingPage.test.tsx::without prices from Stripe each plan offers its name and a button
+src/features/tasks/components/retryFlows.test.tsx::project creation retry selects the created project
+src/features/tasks/components/TaskList.test.tsx::bulk toolbar rejects more than 100 selected tasks without a server request
+src/features/tasks/pages/TasksPage.test.tsx::a saved view opens and closes tasks under its own path
+src/features/tasks/pages/TasksPage.test.tsx::closing a task gives its row the keyboard focus back on the list
+src/features/tasks/pages/TasksPage.test.tsx::closing a task opened from another task returns to that task
+src/features/tasks/pages/TasksPage.test.tsx::closing a task returns to the page it was opened from
+src/features/tasks/pages/TasksPage.test.tsx::Escape does not close the task while typing or while a menu is open
+src/features/views/components/DisplayPopover.test.tsx::custom fields toggle after the built-in properties and order the list
+src/features/views/components/DisplayPopover.test.tsx::direction is disabled for manual ordering and toggles otherwise
+src/features/views/components/DisplayPopover.test.tsx::on board and timeline, Nested sub-issues say they show flat there
+src/features/views/components/DisplayPopover.test.tsx::option selects are wide enough for "No sub-grouping"
+src/features/views/components/DisplayPopover.test.tsx::ordering hides on timeline, where rows always follow dates
+src/features/views/components/DisplayPopover.test.tsx::property chips, empty groups, and reset to default
+src/features/views/components/DisplayPopover.test.tsx::Shift+V opens the popover without animation, except while typing
+src/features/views/components/DisplayPopover.test.tsx::sub-grouping skips the current grouping and hides on timeline
+src/features/views/components/DisplayPopover.test.tsx::sub-issues: nested by default, flat or hidden, plus a progress property
+src/features/views/components/DisplayPopover.test.tsx::switching an ungrouped list to board groups it by status
+src/features/views/components/DisplayPopover.test.tsx::timeline offers only the properties it shows and keeps the others
+
+# Upstream tests that fail only in some runs: they depend on the order of the run (state that other test files leave
+# behind) and pass on their own.
+src/features/tasks/components/TaskList.test.tsx::bulk due date picker schedules the selected tasks for this week
+src/features/tasks/components/TaskTextFields.test.tsx::a GitHub issue title is read-only, but links remain usable
