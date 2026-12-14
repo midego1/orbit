@@ -16,7 +16,19 @@ endpoint described below.
 - The shortcut is not `Ctrl+J`: browsers keep that for their downloads. It can be changed in `Profile → Keyboard
   shortcuts`, like every shortcut.
 - The conversation lives on the server: the panel loads it, so a reload shows the same messages and the same
-  approval card. `New chat` starts another one.
+  approval card. `New chat` starts another one; the old conversation moves to the history.
+- `History` (the clock button in the panel header) lists your earlier chats in this workspace, newest first, with
+  their title and when you last used them. Search filters the titles; a chat's title is its first message (cut at 80
+  characters) until you rename it. Opening an earlier chat shows it read-only, with its steps and cards as they were
+  (the server's stored data, never rebuilt from the model's text). `Continue this chat` makes it the open chat
+  again; `Delete` (after a confirmation) removes it for good. After 6 hours without use, the panel opens with a new
+  chat; the earlier one stays in the history.
+- Only the open chat runs, and only the open chat shows approval cards: an earlier chat opened from the history shows
+  a step that waited without `Approve` or `Decline`. Switching away from a chat (`New chat`, or continuing another
+  one) ends what waits in it: a change that waited for approval expires (it shows as not done, and the model is told
+  it was not made), and every `Allow in this chat` of that chat is withdrawn. `Continue this chat`, and a chat left
+  alone for more than 6 hours in a tab that stayed open, start afresh the same way. An old approval can never be
+  applied later.
 - Each tool call is a step row (done, failed, declined or not done). A change waits for an approval card that shows
   what it acts on (the server's `targets`) and every argument as plain text (project and status ids by name), with
   `Approve`, `Decline` and, for a write that the server allows, `Allow in this chat`. `Stop` ends the run on whichever
@@ -99,8 +111,13 @@ route needs a signed-in member of the workspace; guests and strangers get 404. T
 | Route | What it does |
 |---|---|
 | `GET /settings`, `PUT /settings`, `DELETE /settings/key`, `POST /settings/test` | The key, model and daily limit, with today's and the last 30 days' usage. |
-| `GET /conversation` | The member's current conversation (its AG-UI messages and the approval that waits, if any) and the setup state (`ready`, `no_key`, `no_app_key`). |
-| `POST /conversations` | A new conversation; 409 while a run works on the current one. |
+| `GET /conversation` | The member's current conversation (its AG-UI messages and the approval that waits, if any) and the setup state (`ready`, `no_key`, `no_app_key`). `null` when the open one was not used for 6 hours: the panel then starts a new chat. |
+| `POST /conversations` | A new conversation; the open one moves to the history (an empty one is deleted). 409 while a run works on one of the member's conversations. |
+| `GET /conversations` | The member's own conversations with messages, newest use first: `{conversations: [{id, title, message_count, active, created_at, updated_at}], next_cursor}`. `?limit=` (1–100, default 50) and `?before=<next_cursor>`. |
+| `GET /conversations/{conversation_id}` | One of them with its AG-UI messages; an archived one never carries an approval. |
+| `PATCH /conversations/{conversation_id}` | Renames it: `{"title": …}`, at most 120 characters, without control or bidi characters (422 `invalid_title`). |
+| `DELETE /conversations/{conversation_id}` | Deletes it for good, the open one too; 409 while a run works on it. |
+| `POST /conversations/{conversation_id}/continue` | Makes it the open conversation again; the open one moves to the history. What waited in either for approval expires, and their `Allow in this chat` ends. 409 while a run works. |
 | `POST /run` | One AG-UI run, answered with server-sent events. |
 | `POST /conversations/{conversation_id}/stop` | Stops the conversation's run, on whichever server runs it. |
 
@@ -191,10 +208,17 @@ step named `orbit_summary` whose result is `{"card": {"kind": "summary", "change
 
 ## Retention
 
-- Conversations are kept for 6 hours after their last use, for their member only. They hold the tool results (task,
-  doc and chat content), so the hourly `assistant.purge` job deletes expired ones (in batches, safe to stop), and
-  those of members who left the workspace. A conversation is thus gone at most about an hour after it expires (and
-  from backups made after that).
+- Conversations are kept for 30 days after their last use (`conversationTTL` in `store.go`), at most 100 per member
+  and workspace (a new chat deletes the oldest beyond that), each up to 2 MB (then it takes no new messages: start a
+  new chat). They hold the tool results (task, doc and chat content), so the hourly `assistant.purge` job deletes
+  expired ones (in batches, safe to stop), and those of members who left the workspace. A conversation is thus gone
+  at most about an hour after it expires (and from backups made after that); until then nothing shows or opens it.
+- Removing a member from a workspace deletes their conversations there at once (a rejoin does not bring them back),
+  and deleting an account deletes all of its conversations. When a workspace is deleted for good, its conversations
+  go with it.
+- A conversation is private to its member: nobody else can list, open, rename, continue or delete it, not even a
+  workspace owner or admin, and no admin page or workspace export includes it (instance backups hold it, like every
+  table). The API answers another member's or another workspace's conversation with 404.
 - Token usage per request (counts only, no content) is kept for 31 days, for the usage in Settings → AI; the same job
   deletes older rows.
 

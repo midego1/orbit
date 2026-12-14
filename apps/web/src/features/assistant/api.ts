@@ -1,15 +1,32 @@
-// Ask AI's server API: the member's current conversation (kept on the server for a few hours), a new chat, Stop, and
-// the workspace's AI settings (bring your own key, the model, the daily token limit and the usage) for Settings → AI.
-// Runs themselves go over AG-UI (`POST …/assistant/run`, AssistantPanel.tsx).
+// Ask AI's server API: the member's current conversation, their history of earlier ones (kept on the server for 30
+// days, for that member only), a new chat, Stop, and the workspace's AI settings (bring your own key, the model, the
+// daily token limit and the usage) for Settings → AI. Runs themselves go over AG-UI (`POST …/assistant/run`,
+// AssistantPanel.tsx).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiClient } from '@/api/client'
-import { createAssistantConversation, deleteAssistantKey, getAssistantConversation, getAssistantSettings, stopAssistantRun, testAssistantKey, updateAssistantSettings } from '@orbit/api/generated/sdk.gen'
-import type { AssistantConversation, AssistantSettings, AssistantStatus, AssistantUsage } from '@orbit/api/generated/types.gen'
+import {
+  continueAssistantConversation,
+  createAssistantConversation,
+  deleteAssistantConversation,
+  deleteAssistantKey,
+  getAssistantConversation,
+  getAssistantConversationById,
+  getAssistantSettings,
+  listAssistantConversations,
+  renameAssistantConversation,
+  stopAssistantRun,
+  testAssistantKey,
+  updateAssistantSettings,
+} from '@orbit/api/generated/sdk.gen'
+import type { AssistantConversation, AssistantConversationPage, AssistantConversationSummary, AssistantSettings, AssistantStatus, AssistantUsage } from '@orbit/api/generated/types.gen'
 import { ApiProblem } from '@orbit/api/problem'
 
 export type AiSettings = AssistantSettings
 export type UsageView = AssistantUsage
 export type { AssistantConversation, AssistantStatus }
+/** A conversation as the history lists it. */
+export type ConversationSummary = AssistantConversationSummary
+export type ConversationPage = AssistantConversationPage
 
 /** The run endpoint (AG-UI over server-sent events). */
 export function assistantRunUrl(workspaceId: string): string {
@@ -18,6 +35,8 @@ export function assistantRunUrl(workspaceId: string): string {
 
 export const assistantKeys = {
   status: (workspaceId: string) => ['assistant', workspaceId, 'status'] as const,
+  history: (workspaceId: string) => ['assistant', workspaceId, 'history'] as const,
+  conversation: (workspaceId: string, id: string) => ['assistant', workspaceId, 'conversation', id] as const,
 }
 
 /** The member's current conversation (null when there is none) and whether Ask AI is set up. */
@@ -29,6 +48,33 @@ export async function fetchAssistantStatus(workspaceId: string): Promise<Assista
 /** A new chat; the server refuses (409) while a run works on the current one. */
 export async function startConversation(workspaceId: string): Promise<AssistantConversation> {
   const { data } = await createAssistantConversation({ client: apiClient, path: { workspace_id: workspaceId }, throwOnError: true })
+  return required(data).conversation
+}
+
+/** One page of the member's conversations, newest use first; `before` is the previous page's `next_cursor`. */
+export async function fetchConversations(workspaceId: string, before?: string | null): Promise<ConversationPage> {
+  const { data } = await listAssistantConversations({ client: apiClient, path: { workspace_id: workspaceId }, query: before ? { before } : {}, throwOnError: true })
+  return required(data)
+}
+
+/** One of the member's conversations with its messages (an earlier one opens read-only). */
+export async function openConversation(workspaceId: string, conversationId: string): Promise<AssistantConversation> {
+  const { data } = await getAssistantConversationById({ client: apiClient, path: { workspace_id: workspaceId, conversation_id: conversationId }, throwOnError: true })
+  return required(data).conversation
+}
+
+export async function renameConversation(workspaceId: string, conversationId: string, title: string): Promise<ConversationSummary> {
+  const { data } = await renameAssistantConversation({ client: apiClient, path: { workspace_id: workspaceId, conversation_id: conversationId }, body: { title }, throwOnError: true })
+  return required(data).conversation
+}
+
+export async function deleteConversation(workspaceId: string, conversationId: string): Promise<void> {
+  await deleteAssistantConversation({ client: apiClient, path: { workspace_id: workspaceId, conversation_id: conversationId }, throwOnError: true })
+}
+
+/** Makes an earlier conversation the open one again; the one that was open moves to the history. */
+export async function continueConversation(workspaceId: string, conversationId: string): Promise<AssistantConversation> {
+  const { data } = await continueAssistantConversation({ client: apiClient, path: { workspace_id: workspaceId, conversation_id: conversationId }, throwOnError: true })
   return required(data).conversation
 }
 
