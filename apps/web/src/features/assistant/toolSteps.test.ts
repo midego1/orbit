@@ -74,6 +74,12 @@ describe('appPath', () => {
     expect(appPath('https://example.com/x')).toBeNull()
     expect(appPath('//example.com/x')).toBeNull()
     expect(appPath('javascript:alert(1)')).toBeNull()
+    // the URL parser reads these as https://evil.example/
+    expect(appPath('/\\evil.example')).toBeNull()
+    expect(appPath('/\t/evil.example')).toBeNull()
+    expect(appPath('/\n/evil.example')).toBeNull()
+    expect(appPath('/tasks/\u0000x')).toBeNull()
+    expect(appPath('/tasks/\u0085x')).toBeNull()
     expect(appPath(undefined)).toBeNull()
   })
 })

@@ -1,6 +1,6 @@
 // Where the Ask AI panel lives. On a desktop it is a column at the right of the content (400px, or half the window
 // when widened) that stays mounted once opened, so closing it does not cut off an answer; on a phone it is a sheet
-// from the right. Ctrl+J (Cmd+J) opens and closes it everywhere in the workspace.
+// from the right. Ctrl+/ (Cmd+/) opens and closes it everywhere in the workspace.
 import { lazy, Suspense, useState, useSyncExternalStore } from 'react'
 import { cn } from 'cn'
 import { ErrorBoundary } from '@/components/common/ErrorBoundary'

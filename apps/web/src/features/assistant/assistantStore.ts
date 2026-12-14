@@ -1,4 +1,4 @@
-// Ask AI's UI state, shared by the shell (the column or sheet), the sidebar row, the Ctrl+J command and the panel:
+// Ask AI's UI state, shared by the shell (the column or sheet), the sidebar row, the Ctrl+/ (Cmd+/) command and the panel:
 // whether it is open or widened, whether the page follows along, and what the assistant is doing. The conversation
 // itself lives on the server and in the panel's AG-UI runtime, not here.
 import { useSyncExternalStore } from 'react'

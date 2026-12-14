@@ -160,11 +160,30 @@ export function describeStep(tool: string, args: unknown, names?: ReadonlyMap<st
   return { title: STEP_TITLES[tool] ?? sentence(tool), subject, risk, fields, details }
 }
 
+/** A backslash or a control character: the URL parser can read a path with one as another site (`/\evil.test`,
+    `/<tab>/evil.test`). */
+function hasUnsafeCharacter(url: string): boolean {
+  for (const char of url) {
+    const code = char.charCodeAt(0)
+    if (char === '\\' || code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true
+  }
+  return false
+}
+
 /** An in-app path for a step's link: a path, or a full link to this same origin. Anything else gives no link. */
 export function appPath(url: unknown): string | null {
-  if (typeof url !== 'string' || url === '') return null
-  if (url.startsWith('/')) return url.startsWith('//') ? null : url
+  if (typeof url !== 'string' || url === '' || hasUnsafeCharacter(url)) return null
   const origin = globalThis.location?.origin
+  if (url.startsWith('/')) {
+    if (url.startsWith('//')) return null
+    if (!origin) return url
+    // a path stays on this origin when the URL parser reads it so too
+    try {
+      return new URL(url, origin).origin === origin ? url : null
+    } catch {
+      return null
+    }
+  }
   if (!origin) return null
   try {
     const parsed = new URL(url)
