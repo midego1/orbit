@@ -4,9 +4,25 @@ Ask AI is Orbit's assistant on the server. It runs on Anthropic's Claude models 
 through the same tools as the MCP server (`docs/mcp.md`), in-process. The server code is in
 `server/internal/assistant/`.
 
-This release has the server, its API and the `Settings` → `AI` page (web and mobile). The in-app chat is not part of it
-yet. Until it is, a client that speaks [AG-UI](https://docs.ag-ui.com) can hold a conversation through the run endpoint
-described below.
+It has the server, its API, the `Settings` → `AI` page (web and mobile) and the chat panel on the web. The mobile app
+has no chat panel yet. Any client that speaks [AG-UI](https://docs.ag-ui.com) can hold a conversation through the run
+endpoint described below.
+
+## The panel (web)
+
+- The `Ask AI` row under Search in the sidebar, or `Ctrl+J` (`Cmd+J`), opens the panel: a column at the right on a
+  desktop (400px, or half the window when widened), a sheet on a phone. It stays mounted after it closes, so closing
+  it does not cut off an answer, and a reload keeps it open (per tab). Guests do not get it.
+- The conversation lives on the server: the panel loads it, so a reload shows the same messages and the same
+  approval card. `New chat` starts another one.
+- Each tool call is a step row (done, failed, declined or not done). A change waits for an approval card that shows
+  every argument as plain text (project and status ids by name), with `Approve`, `Decline` and, for a write that the
+  server allows, `Allow in this chat`. `Stop` ends the run on whichever server runs it.
+- `Follow along` (on by default, saved per browser): a page step moves the page there, unless you are typing in a
+  field outside the panel or another modal is open. Off, the panel shows a link instead.
+- Answers are markdown, but they load no image from another origin (it shows as text with its address), show the
+  full address of every outside link and draw no Mermaid diagram: an image or a diagram could carry data out in its
+  URL.
 
 ## Setup
 

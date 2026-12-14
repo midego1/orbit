@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { Heart, Xmark } from 'reicon-react'
+import { cn } from 'cn'
 import { buttonVariants } from '@/components/ui/button'
+import { useAssistantUi } from '@/features/assistant/assistantStore'
 import { useAuthOptions } from '@/features/auth/api'
 import { useIsInstallationAdmin } from '@/features/workspaces/permissions'
 
@@ -32,6 +34,8 @@ export function DonationReminder() {
   const options = useAuthOptions().data
   const admin = useIsInstallationAdmin()
   const [open, setOpen] = useState(() => shouldShowDonationReminder(readDismissedAt(), new Date()))
+  // on a desktop the open Ask AI column takes the right edge: the reminder sits left of it
+  const assistant = useAssistantUi()
   if (!open || !admin || !options || options.billing_enabled) return null
 
   const dismiss = () => {
@@ -47,7 +51,10 @@ export function DonationReminder() {
     <section
       data-slot="donation-reminder"
       aria-label="Support Orbit"
-      className="fixed right-4 bottom-4 z-40 w-[min(380px,calc(100vw-2rem))] rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg animate-in fade-in-0 slide-in-from-bottom-2 duration-200 ease-out motion-reduce:animate-none max-[899px]:bottom-[calc(5rem+env(safe-area-inset-bottom,0px))]"
+      className={cn(
+        'fixed right-4 bottom-4 z-40 w-[min(380px,calc(100vw-2rem))] rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg animate-in fade-in-0 slide-in-from-bottom-2 duration-200 ease-out motion-reduce:animate-none max-[899px]:bottom-[calc(5rem+env(safe-area-inset-bottom,0px))]',
+        assistant.open && (assistant.wide ? 'min-[900px]:right-[calc(50%+1rem)]' : 'min-[900px]:right-[calc(400px+1rem)]'),
+      )}
     >
       <button
         type="button"

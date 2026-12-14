@@ -158,8 +158,8 @@ The workflows assume these settings of `midego1/orbit`. They are not in the repo
 
 ## Ask AI configuration
 
-This build has Ask AI's server, its API (AG-UI run endpoint) and **Settings → AI** (web and mobile). The in-app chat
-panel of the older Rust branches is not in it yet (`docs/assistant.md`).
+This build has Ask AI's server, its API (AG-UI run endpoint), **Settings → AI** (web and mobile) and the chat panel on
+the web (`Ctrl+J`, ported from the older Rust branch). The mobile app has no chat panel yet (`docs/assistant.md`).
 
 Ask AI speaks the **Anthropic Messages API** only; there is no OpenAI-compatible mode. On this build it runs through
 our LiteLLM, as an Anthropic-compatible gateway: `ORBIT_AI_ANTHROPIC_BASE_URL` points at LiteLLM's Anthropic route,

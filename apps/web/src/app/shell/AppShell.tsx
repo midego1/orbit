@@ -47,6 +47,7 @@ import { useSidebarMenuSurface } from './sidebarMenu'
 import { drawerHostsPageList, hostsPageList, SidebarSlotContext } from './sidebarSlot'
 import { PullOverlay } from '@/features/pulls/PullOverlay'
 import { useBillingEnabled } from '@/features/workspaces/billing'
+import { AssistantDock } from '@/features/assistant/AssistantDock'
 
 const desktopQuery = '(min-width: 900px)'
 const subscribeDesktop = (onChange: () => void) => {
@@ -234,6 +235,9 @@ function Shell() {
         <MobileDock chatBadge={chatBadge} chatUnread={chatUnread} mailBadge={mailBadge} mailEnabled={mailEnabled} />
         {!guest && <DonationReminder />}
       </div>
+
+      {/* Ask AI: a column on the right (desktop) or a sheet (phone). A guest cannot use it. */}
+      {!guest ? <AssistantDock /> : null}
 
       <SideSheet open={drawerOpen} onOpenChange={setDrawerOpen}>
         <SideSheetContent
