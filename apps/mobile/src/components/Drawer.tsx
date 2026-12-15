@@ -256,7 +256,7 @@ function DrawerPanel({ mounted, width, onClose }: { mounted: boolean; width: num
       </View>}
 
       <SlideIn key={content} from={reduceMotion ? null : enter}>
-        <ScrollView className="-mx-1 flex-1" contentContainerClassName="grow gap-0.5 px-1 pb-2">
+        <ScrollView className="-mx-1 flex-1" contentContainerClassName={`grow gap-0.5 px-1 ${guest ? 'pb-2' : 'pb-0.5'}`}>
           {area === 'tasks' ? (
             <TasksArea view={view} project={project} onTasks={pathname === '/tasks'} onBack={backToApp} go={go} />
           ) : area === 'mail' ? (
@@ -310,17 +310,16 @@ function DrawerPanel({ mounted, width, onClose }: { mounted: boolean; width: num
         </ScrollView>
       </SlideIn>
 
-      {/* the web's sidebar: Ask AI at the bottom, under Admin (the top bar has the same button). A guest cannot use it. */}
+      {/* the web's sidebar: Ask AI at the bottom, under Admin (the top bar has the same button). A guest cannot use it. No inset
+          of its own: the rows above sit in a `-mx-1 px-1` scroll area, which cancels out. */}
       {guest ? null : (
-        <View className="px-1">
-          <NavRow
-            link={{ label: 'Ask AI', icon: 'sparkles', href: '/assistant', active: pathname === '/assistant' }}
-            onPress={() => {
-              onClose()
-              router.push({ pathname: '/assistant', params: { from: pathname } })
-            }}
-          />
-        </View>
+        <NavRow
+          link={{ label: 'Ask AI', icon: 'sparkles', href: '/assistant', active: false }}
+          onPress={() => {
+            onClose()
+            router.push({ pathname: '/assistant', params: { from: pathname } })
+          }}
+        />
       )}
     </View>
   )

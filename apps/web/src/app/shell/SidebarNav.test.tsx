@@ -300,6 +300,25 @@ test('Ask AI sits at the bottom under Admin, and Search stays at the top', () =>
   expect(view.container.querySelector('[data-slot="sidebar-nav"]')?.lastElementChild?.contains(askAi)).toBe(true)
 })
 
+test('Ask AI lines up with the other rows: the footer has no inset, the scroll area above cancels its own, and the gap is a row gap', () => {
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={['/']}>
+        <SidebarNav isRoot />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  const footer = view.container.querySelector('[data-slot="sidebar-nav-footer"]') as HTMLElement
+  const scroll = view.getByRole('link', { name: 'Admin' }).parentElement as HTMLElement
+  // the rows of the scroll area sit at -mx-1 + px-1 = no inset, so the footer must add none either
+  expect(scroll.className).toContain('-mx-1')
+  expect(scroll.className).toContain('px-1')
+  expect(footer.className).not.toMatch(/(^|\s)(px|pl|pr|mx|ml|mr)-/)
+  // the scroll area ends in the 2px row gap, not the 8px that it keeps for the user menu without Ask AI
+  expect(scroll.className).toContain('pb-0.5')
+  expect(scroll.className).not.toContain('pb-2')
+})
+
 test('without Admin, Ask AI is still the last row, on the main menu and inside an area', () => {
   for (const path of ['/', '/settings', '/tasks', '/docs']) {
     const view = render(

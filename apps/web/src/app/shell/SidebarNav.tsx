@@ -712,7 +712,7 @@ export function SidebarNav({
               <div ref={pageListRef} data-slot="sidebar-page-list" className="-mx-3 mt-2 flex min-h-0 flex-1 flex-col" />
             </>
           ) : (
-            <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-1 pb-2">
+            <div className={cn('-mx-1 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-1', guest ? 'pb-2' : 'pb-0.5')}>
               {area === 'tasks' ? <TasksAreaNav onNavigate={onNavigate} onBack={backShowsMenu ? () => setMainMenuFor(area) : undefined} /> : area === 'project-settings' ? <ProjectSettingsAreaNav onNavigate={onNavigate} onBack={backShowsMenu ? () => setMainMenuFor(area) : undefined} /> : area === 'admin-limits' ? <AdminLimitsAreaNav onNavigate={onNavigate} /> : area ? <SettingsAreaNav area={area} onNavigate={onNavigate} onBack={backShowsMenu ? () => setMainMenuFor(area) : undefined} /> : guest ? (
                 <>
                   <SidebarNavItem to="/chat" icon={MessageSquare} label="Chat" badge={chatBadge} unread={chatUnread} onClick={onNavigate} />
@@ -761,8 +761,9 @@ export function SidebarNav({
           )}
         </div>
         {/* Ask AI sits at the bottom, under Admin and above the user menu, on every page (a guest cannot use it) */}
+        {/* no inset of its own: the rows above sit in a `-mx-1 px-1` scroll area, which cancels out, so Ask AI lines up with Admin; its gap to Admin is the row gap (the scroll area ends in `pb-0.5`) */}
         {guest ? null : (
-        <div data-slot="sidebar-nav-footer" className="shrink-0 px-1">
+        <div data-slot="sidebar-nav-footer" className="shrink-0">
         <Tip label={collapsed ? (askAiKeys ? `Ask AI (${shortcutText(askAiKeys)})` : 'Ask AI') : undefined} side="right">
           <button type="button" data-slot="sidebar-nav-item" data-active={assistantOpen} aria-pressed={assistantOpen} className={sidebarNavItemClass} aria-label="Ask AI" onClick={openAssistant}>
             <SidebarNavTile icon={Sparkles} />
