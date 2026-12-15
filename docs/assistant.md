@@ -10,7 +10,7 @@ endpoint described below.
 
 ## The panel (web)
 
-- The `Ask AI` row under Search in the sidebar, or `Ctrl+/` (`Cmd+/`), opens the panel: a column at the right on a
+- The `Ask AI` row at the bottom of the sidebar (under Admin, above the user menu), or `Ctrl+/` (`Cmd+/`), opens the panel: a column at the right on a
   desktop (400px, or half the window when widened), a sheet on a phone. It stays mounted after it closes, so closing
   it does not cut off an answer, and a reload keeps it open (per tab). Guests do not get it.
 - The shortcut is not `Ctrl+J`: browsers keep that for their downloads. It can be changed in `Profile → Keyboard
