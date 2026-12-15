@@ -14,3 +14,13 @@ test('the text size scales font size and line height', () => {
   // the web preview resolves classes to CSS strings
   expect(typographyStyle({ fontSize: '14px' as unknown as number, lineHeight: '20px' as unknown as number }, 'noto-sans', 1.25)).toEqual({ fontSize: 17.5, lineHeight: 25 })
 })
+
+test('at the default text size a face maps to the same style object, which the text never changes', () => {
+  const first = typographyStyle({ fontFamily: 'NotoSans_500Medium', fontSize: 15, lineHeight: 20 }, 'geist', 1)
+  expect(first).toEqual({ fontFamily: 'Geist_500Medium' })
+  expect(typographyStyle({ fontFamily: 'NotoSans_500Medium' }, 'geist', 1)).toBe(first)
+  expect(Object.isFrozen(first)).toBe(true)
+  // another size adds its own keys to a copy
+  expect(typographyStyle({ fontFamily: 'NotoSans_500Medium', fontSize: 16 }, 'geist', 1.25)).toEqual({ fontSize: 20, fontFamily: 'Geist_500Medium' })
+  expect(first).toEqual({ fontFamily: 'Geist_500Medium' })
+})

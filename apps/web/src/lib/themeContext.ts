@@ -34,6 +34,9 @@ export const APPEARANCE_KEYS = {
   textSize: 'orbit:text-size',
 } as const satisfies Record<keyof Appearance, string>
 
+/** The browser bar colour per scheme: the page background in light, the dark backdrop of the first-load loader in dark (`index.html`). */
+export const THEME_COLORS: Record<Theme, string> = { light: '#ffffff', dark: '#160c0f' }
+
 /** What the first versions saved for everyone, chosen or not: `dark`, `3d`, default navigation, Noto Sans. */
 const LEGACY_DEFAULTS: Appearance = { theme: 'dark', style: '3d', navStyle: 'default', font: 'noto-sans', textSize: 'default' }
 const MIGRATED_KEY = 'orbit:appearance-v2'

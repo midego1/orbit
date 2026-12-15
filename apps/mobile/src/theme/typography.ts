@@ -31,6 +31,16 @@ export function fontFace(choice: FontChoice, face: Face): { fontFamily: string; 
   return { fontFamily: `${FAMILY_PREFIX[choice]}_${face}` }
 }
 
+/** The style of each font's faces, made once: at the default text size most texts need only this, and the same object each time. */
+const FACE_STYLES = new Map<string, TextStyle>()
+
+function faceStyle(choice: FontChoice, face: Face): TextStyle {
+  const key = `${choice}/${face}`
+  let style = FACE_STYLES.get(key)
+  if (!style) FACE_STYLES.set(key, (style = Object.freeze(fontFace(choice, face))))
+  return style
+}
+
 /**
  * The style that puts a text in the chosen font and size: Noto Sans faces become the chosen font's, and the font size
  * and line height grow or shrink by `scale`. Other fonts (Menlo for code) keep their family. Only changed keys are set.
@@ -43,7 +53,9 @@ export function typographyStyle(style: TextStyle, choice: FontChoice, scale: num
     ...(scale !== 1 && lineHeight !== null ? { lineHeight: lineHeight * scale } : {}),
   }
   const face = choice === 'noto-sans' ? null : NOTO_FACE.exec(style.fontFamily ?? '')?.[1]
-  return face ? { ...result, ...fontFace(choice, face as Face) } : result
+  if (!face) return result
+  // the default text size changes only the font: no object is made per text
+  return scale === 1 ? faceStyle(choice, face as Face) : { ...result, ...faceStyle(choice, face as Face) }
 }
 
 /** A size in points: a number on iOS and Android, a CSS `14px` string from Uniwind in the web preview. */
