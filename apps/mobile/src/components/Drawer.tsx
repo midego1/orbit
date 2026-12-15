@@ -310,6 +310,18 @@ function DrawerPanel({ mounted, width, onClose }: { mounted: boolean; width: num
         </ScrollView>
       </SlideIn>
 
+      {/* the web's sidebar: Ask AI at the bottom, under Admin (the top bar has the same button). A guest cannot use it. */}
+      {guest ? null : (
+        <View className="px-1">
+          <NavRow
+            link={{ label: 'Ask AI', icon: 'sparkles', href: '/assistant', active: pathname === '/assistant' }}
+            onPress={() => {
+              onClose()
+              router.push({ pathname: '/assistant', params: { from: pathname } })
+            }}
+          />
+        </View>
+      )}
     </View>
   )
 }

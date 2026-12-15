@@ -278,3 +278,58 @@ test('the task trash sits in the Tasks area, which stays open while the trash is
   expect(view.getByRole('link', { name: 'Back to the main menu' }).textContent).toBe('Tasks')
   expect(view.getByRole('link', { name: 'Task trash' }).dataset.active).toBe('true')
 })
+
+const follows = (first: HTMLElement, second: HTMLElement) => Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING)
+
+test('Ask AI sits at the bottom under Admin, and Search stays at the top', () => {
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={['/']}>
+        <SidebarNav isRoot />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+
+  const search = view.getByRole('button', { name: 'Search' })
+  const settings = view.getByRole('link', { name: 'Settings' })
+  const admin = view.getByRole('link', { name: 'Admin' })
+  const askAi = view.getByRole('button', { name: 'Ask AI' })
+  expect(follows(search, settings)).toBe(true)
+  expect(follows(admin, askAi)).toBe(true)
+  // the last row of the sidebar: the user menu follows it, outside SidebarNav
+  expect(view.container.querySelector('[data-slot="sidebar-nav"]')?.lastElementChild?.contains(askAi)).toBe(true)
+})
+
+test('without Admin, Ask AI is still the last row, on the main menu and inside an area', () => {
+  for (const path of ['/', '/settings', '/tasks', '/docs']) {
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={[path]}>
+          <SidebarNav />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(view.queryByRole('link', { name: 'Admin' })).toBeNull()
+    const askAi = view.getByRole('button', { name: 'Ask AI' })
+    expect(view.container.querySelector('[data-slot="sidebar-nav"]')?.lastElementChild?.contains(askAi)).toBe(true)
+    // it is not the row under Search any more
+    expect(view.getByRole('button', { name: 'Search' }).parentElement?.contains(askAi)).toBe(false)
+    view.unmount()
+  }
+})
+
+test('collapsed, Ask AI is a tile at the bottom with its name, and it keeps toggling Ask AI', () => {
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={['/']}>
+        <SidebarNav collapsed isRoot />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  const askAi = view.getByRole('button', { name: 'Ask AI' })
+  expect(askAi.getAttribute('aria-pressed')).toBe('false')
+  expect(follows(view.getByRole('link', { name: 'Admin' }), askAi)).toBe(true)
+  fireEvent.click(askAi)
+  expect(view.getByRole('button', { name: 'Ask AI' }).getAttribute('aria-pressed')).toBe('true')
+  fireEvent.click(view.getByRole('button', { name: 'Ask AI' }))
+})

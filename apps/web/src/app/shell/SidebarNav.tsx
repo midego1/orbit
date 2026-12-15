@@ -695,15 +695,6 @@ export function SidebarNav({
             </button>
           )}
         </Tip>
-        <Tip label={collapsed ? (askAiKeys ? `Ask AI (${shortcutText(askAiKeys)})` : 'Ask AI') : undefined} side="right">
-          <button type="button" data-slot="sidebar-nav-item" data-active={assistantOpen} aria-pressed={assistantOpen} className={cn(sidebarNavItemClass, 'mt-1')} aria-label="Ask AI" onClick={openAssistant}>
-            <SidebarNavTile icon={Sparkles} />
-            <SidebarNavLabel>Ask AI</SidebarNavLabel>
-            {askAiKeys && !collapsed ? (
-              <Kbd className="h-auto rounded-md border border-neutral-300 bg-neutral-200 px-1.5 py-0.5 text-[0.6875rem] font-medium text-muted-foreground dark:border-sidebar-tint/18 dark:bg-white/6">{shortcutText(askAiKeys)}</Kbd>
-            ) : null}
-          </button>
-        </Tip>
         </div>
         )}
         {/* a new area slides in: forward from the right, back to the app links from the left */}
@@ -769,6 +760,20 @@ export function SidebarNav({
             </div>
           )}
         </div>
+        {/* Ask AI sits at the bottom, under Admin and above the user menu, on every page (a guest cannot use it) */}
+        {guest ? null : (
+        <div data-slot="sidebar-nav-footer" className="shrink-0 px-1">
+        <Tip label={collapsed ? (askAiKeys ? `Ask AI (${shortcutText(askAiKeys)})` : 'Ask AI') : undefined} side="right">
+          <button type="button" data-slot="sidebar-nav-item" data-active={assistantOpen} aria-pressed={assistantOpen} className={sidebarNavItemClass} aria-label="Ask AI" onClick={openAssistant}>
+            <SidebarNavTile icon={Sparkles} />
+            <SidebarNavLabel>Ask AI</SidebarNavLabel>
+            {askAiKeys && !collapsed ? (
+              <Kbd className="h-auto rounded-md border border-neutral-300 bg-neutral-200 px-1.5 py-0.5 text-[0.6875rem] font-medium text-muted-foreground dark:border-sidebar-tint/18 dark:bg-white/6">{shortcutText(askAiKeys)}</Kbd>
+            ) : null}
+          </button>
+        </Tip>
+        </div>
+        )}
       </div>
     </SidebarNavCollapsed.Provider>
   )
