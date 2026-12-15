@@ -178,3 +178,17 @@ test('each part of the app can take other colours, or the chosen theme, and the 
   act(() => setOpenPage('/chat'))
   expect([view.getByTestId('theme').textContent, document.documentElement.style.getPropertyValue('--background')]).toEqual(['light', ''])
 })
+
+test('the browser bar follows the system scheme, and a chosen theme sets both colours', () => {
+  document.head.insertAdjacentHTML('beforeend', '<meta name="theme-color" content="#000" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#000" media="(prefers-color-scheme: dark)">')
+  try {
+    const colors = () => [...document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')].map((meta) => meta.content)
+    const view = render(<ThemeProvider><Controls /></ThemeProvider>)
+    expect(colors()).toEqual(['#ffffff', '#160c0f'])
+
+    fireEvent.click(view.getByRole('button', { name: 'change' }))
+    expect(colors()).toEqual(['#ffffff', '#ffffff'])
+  } finally {
+    document.head.querySelectorAll('meta[name="theme-color"]').forEach((meta) => meta.remove())
+  }
+})

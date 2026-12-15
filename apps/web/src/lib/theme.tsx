@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { customThemeVariables, customThemeScheme, setCustomTheme, useCustomTheme } from '@/lib/customTheme'
-import { APPEARANCE_KEYS, DEFAULT_APPEARANCE, FONTS, TEXT_SIZES, ThemeContext, migrateLegacyAppearance, type Appearance, type Theme } from './themeContext'
+import { APPEARANCE_KEYS, DEFAULT_APPEARANCE, FONTS, TEXT_SIZES, THEME_COLORS, ThemeContext, migrateLegacyAppearance, type Appearance, type Theme } from './themeContext'
 
 /** The stored value when it is one of `values`, else `fallback`. */
 function storedChoice<T extends string>(key: string, values: readonly T[], fallback: T): T {
@@ -47,6 +47,15 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     root.dataset.font = appearance.font
     root.dataset.textSize = appearance.textSize
   }, [theme, appearance])
+
+  useEffect(() => {
+    // index.html has a theme-color per system scheme; with a chosen theme (or a custom one) the system no longer decides
+    const followsSystem = appearance.theme === 'system' && !customTheme
+    for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
+      const scheme: Theme = (meta.getAttribute('media') ?? '').includes('dark') ? 'dark' : 'light'
+      meta.content = THEME_COLORS[followsSystem ? scheme : theme]
+    }
+  }, [theme, appearance.theme, customTheme])
 
   useEffect(() => {
     if (!customTheme) return

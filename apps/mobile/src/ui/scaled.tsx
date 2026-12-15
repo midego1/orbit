@@ -15,8 +15,9 @@ function useFontScaling(): Pick<TextProps, 'allowFontScaling' | 'maxFontSizeMult
 }
 
 /**
- * Settings → Appearance → Font and Text size on one text: its style with the chosen font and scale on top. With the
- * default font and size it is the style as given, and the class names are not resolved a second time.
+ * Settings → Appearance → Font and Text size on one text: its style with the chosen font and scale on top. The faces
+ * in the classes (`font-noto*`, also in `text-body`) are Noto Sans, so every other font, Geist the default too, maps
+ * them. Only Noto Sans at the default size is the style as given, and the class names are not resolved a second time.
  */
 function useAppearanceStyle(className: string | undefined, style: StyleProp<TextStyle>): StyleProp<TextStyle> {
   const { font, scale } = useTypography()
