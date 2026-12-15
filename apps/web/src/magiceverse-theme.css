@@ -1,0 +1,119 @@
+/*
+ * MagicEverse theme for Orbit (this fork only; upstream has no such file).
+ *
+ * The one place where the fork changes Orbit's colors. It is imported after `index.css` (see `main.tsx`) and only
+ * re-declares design tokens that `index.css` already declares in `:root` (light) and `.dark`, so no component and no
+ * Tailwind class is touched. The mobile app reads this file as well: `apps/mobile/scripts/generate-theme.ts` lays the
+ * two blocks below over the ones of `index.css`. Change a color here, then run `bun apps/mobile/scripts/generate-theme.ts`.
+ *
+ * Where the colors come from, and the contrast of each pair: docs/MAGICEVERSE.md ("Theme").
+ *   brand pink  #EA357D  magiceverse favicon, site and apps/my
+ *   ink         #1A1420  logo (light) and text of magiceverse.nl
+ *   paper       #F4F1F6  logo on dark
+ *   ink-soft    #5B5563, line #EDE7EF, surface #F8F7FA  magiceverse.nl
+ *
+ * Rules for a block:
+ *   - plain `--name: value;` lines only (the mobile generator reads them with a regular expression)
+ *   - the block ends with a `}` in column 0, and has no nested block
+ *   - keep this file free of other rules that start with `:root {` or `.dark {` at the start of a line (`html {` and
+ *     `@media print` are fine)
+ *
+ * Not re-tinted on purpose: `--destructive`, `--chart-*` and the Ask AI state colors (`--assistant-*`): they are
+ * state colors, stay readable on the new surfaces and are not close to the brand pink.
+ */
+
+:root {
+    --background: #ffffff;
+    --foreground: #1a1420;
+    --card: #ffffff;
+    --card-foreground: #1a1420;
+    --popover: #ffffff;
+    --popover-foreground: #1a1420;
+    /* the brand pink #EA357D is 3.96:1 on white: too little for text and for white button text. This is the same
+       hue, darkened until white on it passes 4.5:1 also on its hover (80%), and it passes as text on white, on the
+       muted and hover rows and on its own 10 to 15% tint (magiceverse-theme.test.ts lists the pairs). */
+    --primary: #b31c5b;
+    --primary-foreground: #ffffff;
+    --secondary: #f3eff5;
+    --secondary-foreground: #1a1420;
+    --muted: #f8f7fa;
+    --muted-foreground: #5b5563;
+    --accent: #f3eff5;
+    --accent-foreground: #1a1420;
+    --border: #ede7ef;
+    --input: #e2dae6;
+    /* the brand pink itself, as a solid focus border: 3.96:1 on white and at least 3:1 on every surface (the 50% ring
+       that components draw around the border only adds to it) */
+    --ring: #ea357d;
+    --sidebar: #f8f7fa;
+    --sidebar-foreground: #1a1420;
+    --sidebar-primary: #b31c5b;
+    --sidebar-primary-foreground: #ffffff;
+    /* the selected row of a side list: the sidebar, 6% darker (index.css mixes it in oklch, which the mobile generator cannot read) */
+    --sidebar-accent: #eeeaf0;
+    --sidebar-accent-foreground: #1a1420;
+    --sidebar-border: #ede7ef;
+    --sidebar-ring: #ea357d;
+    --sidebar-edge: rgb(26 20 32 / 6%);
+    --sidebar-nav: #4a4352;
+    --sidebar-nav-active: #1a1420;
+    --sidebar-nav-muted: #686170;
+    --sidebar-popover: #ffffff;
+}
+
+.dark {
+    --background: #130e17;
+    --foreground: #f4f1f6;
+    --card: #1f1825;
+    --card-foreground: #f4f1f6;
+    --popover: #231b29;
+    --popover-foreground: #f4f1f6;
+    /* the brand pink lifted until the ink on it passes 4.5:1 also on its hover (80%), and it passes as text on the
+       page, cards and popovers and on its own 10 and 20% tint. Text on it is the brand ink (the favicon has a black M on
+       pink), not white: never put white on --primary in dark. */
+    --primary: #f27aa7;
+    --primary-foreground: #1a1420;
+    --secondary: #2a2130;
+    --secondary-foreground: #f4f1f6;
+    --muted: #261e2c;
+    --muted-foreground: #b3aabb;
+    --accent: #2a2130;
+    --accent-foreground: #f4f1f6;
+    --border: rgb(244 241 246 / 10%);
+    --input: rgb(244 241 246 / 15%);
+    --ring: #ea357d;
+    /* the brand ink as the sidebar, as Coolify's brand black is theirs */
+    --sidebar: #1a1420;
+    --sidebar-foreground: #f4f1f6;
+    --sidebar-primary: #f27aa7;
+    --sidebar-primary-foreground: #1a1420;
+    /* the sidebar, 9% lighter */
+    --sidebar-accent: #2f2934;
+    --sidebar-accent-foreground: #f4f1f6;
+    --sidebar-border: rgb(244 241 246 / 10%);
+    --sidebar-ring: #ea357d;
+    --sidebar-tint: #f28ab4;
+    --sidebar-tint-foreground: #f7b3ce;
+    --sidebar-edge: rgb(242 138 180 / 10%);
+    --sidebar-wash: rgb(242 122 167 / 9%);
+    --sidebar-nav: #c9bfd0;
+    --sidebar-nav-active: #f4f1f6;
+    --sidebar-nav-muted: #9d93a6;
+    /* the popover with 10% of the primary in it, as index.css mixes it (in oklab, which the mobile generator cannot read) */
+    --sidebar-popover: #301e2e;
+}
+
+/* native controls (the checkboxes of a task description, range inputs) follow the brand */
+html {
+    accent-color: var(--primary);
+}
+
+/* a printed doc is always light (index.css sets its own --primary there; BlockNote's .dark containers would bring the
+   dark --primary-foreground back) */
+@media print {
+    html[data-print-doc],
+    html[data-print-doc] .dark {
+        --primary: #b31c5b;
+        --primary-foreground: #ffffff;
+    }
+}

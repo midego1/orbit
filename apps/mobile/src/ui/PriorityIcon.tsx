@@ -11,8 +11,8 @@ export function PriorityIcon({ priority, size = 14 }: { priority: string; size?:
     return (
       <Svg width={size} height={size} viewBox="0 0 14 14" accessibilityLabel="Urgent">
         <Rect x={1} y={1} width={12} height={12} rx={3} fill={colors.destructive} />
-        <Path d="M7 3.8 V8" stroke={colors.primaryForeground} strokeWidth={1.6} strokeLinecap="round" />
-        <Circle cx={7} cy={10.4} r={0.9} fill={colors.primaryForeground} />
+        <Path d="M7 3.8 V8" stroke="#ffffff" strokeWidth={1.6} strokeLinecap="round" />
+        <Circle cx={7} cy={10.4} r={0.9} fill="#ffffff" />
       </Svg>
     )
   }

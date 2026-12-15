@@ -1,8 +1,8 @@
 # Orbit for magiceverse (midego1/orbit)
 
 This fork builds the Orbit that runs at <https://orbit.magiceverse.nl>: coollabsio/orbit `main` plus the Ask AI
-assistant (`docs/assistant.md`). Upstream's own files and workflows stay as they are; the fork adds only the files
-named here.
+assistant (`docs/assistant.md`) and the MagicEverse colors (below). Upstream's own files and workflows stay as they are;
+the fork adds only the files named here.
 
 ## Branches
 
@@ -155,6 +155,116 @@ The workflows assume these settings of `midego1/orbit`. They are not in the repo
 8. Optional: Settings → Actions → General → Actions permissions → allow only selected actions and require actions to
    be pinned to a full-length commit SHA. Upstream's own workflows pin by tag, so they would not run (they should be
    off anyway, see 6).
+
+## Theme
+
+Orbit on this build wears the MagicEverse colors in light and dark, on the web and on mobile. All of it is one file:
+**`apps/web/src/magiceverse-theme.css`**. It re-declares Orbit's design tokens (`--background`, `--primary`, `--ring`,
+`--sidebar-*`, … the shadcn variables of `apps/web/src/index.css`) in a `:root` block (light) and a `.dark` block, so no
+component and no Tailwind class changed. Orbit's accent was already pink (`--primary`); this moves it to MagicEverse's
+pink and puts MagicEverse's plum-tinted neutrals under it.
+
+### Palette
+
+Sources: `magiceverse/branding/favicon` (the icon: `#EA357D` with a `#0D0D0C` M), `magiceverse/apps/my/public/images`
+(the logo: `#EA357D`, `#1A1420` on light, `#F4F1F6` on dark), `magiceverse/apps/my/resources/views/workspace/show.blade.php`
+and `packages/app-switcher/src/styles.ts` (pink `#EA357D`, hover `#D62A6D`, and the note that `#EA357D` on white is 3.96:1),
+and the CSS of <https://magiceverse.nl> (`ink` `#1A1420`, `ink-soft` `#5B5563`, `line` `#EDE7EF`, surface `#F8F7FA`, pink
+tint `#F9E8F0`, pink hover `#D12D6D`). `magiceverse-laravel-go/apps/my` has no brand tokens of its own (stock Tailwind and
+shadcn); the Filament panels of `apps/my` use stock `Color::Indigo` and `Color::Blue`, which are not brand colors.
+
+| Token | Light | Dark | From |
+| - | - | - | - |
+| `--primary` (buttons, links, active marks) | `#B31C5B` | `#F27AA7` | brand pink `#EA357D`, moved along its hue until every listed pair passes AA (below) |
+| `--primary-foreground` | `#FFFFFF` | `#1A1420` | white; brand ink (the favicon has dark ink on pink) |
+| `--ring`, `--sidebar-ring` (focus) | `#EA357D` | `#EA357D` | the brand pink itself |
+| `--background` | `#FFFFFF` | `#130E17` | site `paper`; ink, darkened |
+| `--foreground` | `#1A1420` | `#F4F1F6` | site and logo `ink`; logo-on-dark text |
+| `--card`, `--popover` | `#FFFFFF` | `#1F1825`, `#231B29` | ink lifted in steps |
+| `--muted`, `--sidebar` | `#F8F7FA` | `#261E2C`, `#1A1420` | site surface; the brand ink |
+| `--secondary`, `--accent` (hover) | `#F3EFF5` | `#2A2130` | between surface and line |
+| `--muted-foreground` | `#5B5563` | `#B3AABB` | site `ink-soft` |
+| `--border`, `--input` | `#EDE7EF`, `#E2DAE6` | `#F4F1F6` at 10% and 15% | site `line` |
+| `--sidebar-nav`, `-nav-active`, `-nav-muted` | `#4A4352`, `#1A1420`, `#686170` | `#C9BFD0`, `#F4F1F6`, `#9D93A6` | ink and ink-soft ramps |
+| `--sidebar-popover` (command palette, user menu) | `#FFFFFF` | `#301E2E` | the popover with 10% primary in it, as `index.css` mixes it |
+
+`html { accent-color: var(--primary) }` makes native controls (the checkboxes in a task description) pink, and the print block
+keeps a printed doc light (`--primary` and a white `--primary-foreground`).
+
+Not changed: the state colors. `--destructive` (red), the `--chart-*` blues and the Ask AI state lights
+(`--assistant-thinking` blue, `-changing` amber, `-waiting` violet) stay as upstream has them: they read on the new
+surfaces (red 4.8:1 on white and 6:1 on dark) and are far from the brand pink. User-chosen label and status colors, the
+Orbit logo, the favicon and the PWA manifest are not changed either: the logo marks (`apps/web/public/logo.svg`,
+`favicon.svg`, `icon-*.png`, the mobile app icon and `OrbitLoader`) are Orbit's, and MagicEverse's icon exists only as the
+favicon set of the `magiceverse` repository. To use it: copy `branding/favicon/dist` over `apps/web/public` and set
+`theme-color` (`index.html`) and the manifest colors to `#EA357D`.
+
+### Contrast (WCAG 2.1 AA)
+
+The exact brand pink does not pass: it is 3.96:1 on white, so as text and under white text it fails, and it is too dark
+for ink text on its hover state in dark mode. So `--primary` is the same hue moved until the pairs below pass:
+`#B31C5B` in light (white on it 6.5:1, 4.6:1 on its 80% hover, it as text on white 6.5:1 and on its own 15% tint 5.1:1)
+and `#F27AA7` in dark (the brand ink on it 7.0:1, 4.9:1 on its hover, it as text 7.4:1 on the page and 4.7:1 on its 20%
+tint over a card). The brand pink itself stays as the focus color.
+
+`apps/web/src/magiceverse-theme.test.ts` checks exactly this, in both modes (a pair that is not listed there is not
+checked):
+
+- text at 4.5:1: body, card, popover and sidebar-popover text; muted text on the page, cards, muted and hover rows; sidebar
+  nav text; button text on `--primary`; `text-primary` on the page, cards, popovers and the muted and hover rows;
+- the button hover (`--primary` at 80%) under its text, on the page, a card and a popover;
+- `text-primary` on its own 10, 12 and 15% fill in light, 10 and 20% in dark (chips, mentions, badges), on the surfaces
+  that carry them;
+- the text of the bulk-selection bar on `--primary` at 12 and 25%;
+- the focus border (`--ring`, which components draw as `border-ring`) at 3:1 on the page, cards, popovers, and the muted,
+  hover and secondary surfaces, and `--sidebar-ring` on the sidebar. The soft 3px `ring-ring/50` around it is not counted
+  (it is under 3:1 alone); it only adds to the border.
+
+Not checked: user-chosen label, status and project colors, upstream's state colors, text on the images and gradients of
+the sign-in page, and translucent fills that no source draws under text. A source test also fails when a class string
+puts `text-primary-foreground` on `bg-primary/<n>`, or `dark:` white text on a `dark:` `bg-primary`, because the dark
+`--primary-foreground` is ink and the dark `--primary` is light: white on it would be about 2:1.
+
+### Change a color
+
+Edit the value in `apps/web/src/magiceverse-theme.css`, then:
+
+```bash
+bun apps/mobile/scripts/generate-theme.ts   # rewrites apps/mobile/src/theme/{tokens.gen.ts,theme.gen.css}
+cd apps/web && bun test src/magiceverse-theme.test.ts
+```
+
+Keep to the rules at the top of the file (plain `--name: value;` lines, the block ends with `}` in column 0): the
+mobile generator reads them with a regular expression. To add a token, it must already exist in `index.css`.
+
+### Upstream sync
+
+The theme touches upstream's files in a few small places, so a sync rarely conflicts:
+
+- `apps/web/src/main.tsx`: one added line, `import './magiceverse-theme.css'`, after `import './index.css'`. Keep both.
+- `apps/mobile/scripts/generate-theme.ts`: reads the theme file and lays its two blocks over `index.css`'s (a few lines).
+  It also needs the theme file to give `--sidebar-accent` as a plain color, because the generator cannot read
+  upstream's `color-mix(in oklch, …)` for it (upstream's generated files are stale for that reason).
+- `apps/mobile/src/theme/tokens.gen.ts` and `theme.gen.css`: generated. On a conflict, take either side and run the
+  generator; never merge them by hand.
+- Three one-class changes in web components, because a dark primary that is light cannot carry the white or primary-foreground
+  text they set (when upstream edits these lines, apply the same change again; the source test in
+  `magiceverse-theme.test.ts` fails if one comes back):
+  - `features/tasks/components/TaskList.tsx` (the bulk-selection bar): `dark:text-primary-foreground` became
+    `dark:text-foreground`;
+  - `app/shell/SidebarNav.tsx` (the active nav tile, in dark): `dark:group-data-[active=true]/nav-item:text-white` became
+    `…:text-primary-foreground`;
+  - `features/profile/components/CustomThemeDialog.tsx` (`ORBIT_COLORS`, the "Orbit" thumbnail in Appearance → Custom): the
+    theme's colors, as hex.
+- Mobile: `src/ui/PriorityIcon.tsx` (the urgent `!` is white, as on the web, not `primaryForeground`) and
+  `src/components/Drawer.tsx` (the active tile's icon in dark is `primaryForeground`, not white).
+- `apps/web/src/magiceverse-theme.test.ts`: fork-only.
+
+A new upstream token needs nothing (it keeps upstream's color; the tests do not fail). When upstream changes a token
+that the theme overrides, the theme wins, because it loads later; look at the new value if the screen looks off. When
+upstream renames or removes a token that the theme sets, the theme test fails ("only tokens that index.css has"):
+update the file. The custom colors in Account settings → Appearance still work: they are set inline on the page and
+beat the theme.
 
 ## Ask AI configuration
 

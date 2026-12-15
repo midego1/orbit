@@ -524,7 +524,7 @@ function BulkBar({
         role="toolbar"
         aria-label="Selected tasks"
       >
-        <div className="flex h-8 shrink-0 items-center rounded-lg bg-primary/12 pl-3 text-primary dark:bg-primary/25 dark:text-primary-foreground">
+        <div className="flex h-8 shrink-0 items-center rounded-lg bg-primary/12 pl-3 text-primary dark:bg-primary/25 dark:text-foreground">
           <span className="text-xs font-semibold whitespace-nowrap tabular-nums">{tasks.length} selected</span>
           <Tip label="Clear selection (Esc)">
             <Button

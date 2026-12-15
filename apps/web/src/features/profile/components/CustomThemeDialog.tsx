@@ -188,12 +188,12 @@ function CustomThemeForm({ value, onSave }: { value: CustomTheme | null; onSave:
 }
 
 /**
- * Orbit's own colours (`index.css`), for the "Orbit" preset's thumbnail. Literal, because while a custom theme is on
+ * Orbit's own colours (`index.css`, and the MagicEverse theme `magiceverse-theme.css` on top of it), for the "Orbit" preset's thumbnail. Literal, because while a custom theme is on
  * it replaces the `var(--…)` colours on the page.
  */
 const ORBIT_COLORS: Record<Theme, CustomTheme & { text: string }> = {
-  light: { sidebar: 'oklch(0.985 0 0)', selected: 'oklch(0.97 0 0)', accent: 'oklch(0.659 0.216 358.989)', chat: 'oklch(1 0 0)', text: 'oklch(0.145 0 0)' },
-  dark: { sidebar: 'oklch(0.17 0.018 359)', selected: 'oklch(0.269 0 0)', accent: 'oklch(0.659 0.216 358.989)', chat: 'oklch(0.145 0 0)', text: 'oklch(0.985 0 0)' },
+  light: { sidebar: '#f8f7fa', selected: '#eeeaf0', accent: '#b31c5b', chat: '#ffffff', text: '#1a1420' },
+  dark: { sidebar: '#1a1420', selected: '#2f2934', accent: '#f27aa7', chat: '#130e17', text: '#f4f1f6' },
 }
 
 /** Light or Dark as chosen in Appearance (System follows the device), whatever custom theme is on. */

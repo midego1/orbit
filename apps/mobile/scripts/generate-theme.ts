@@ -1,19 +1,28 @@
 /** Writes src/theme/tokens.gen.ts and src/theme/theme.gen.css (Uniwind) from the web design tokens. Run: bun apps/mobile/scripts/generate-theme.ts */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 
 import { cssColorToRn } from './color'
 
 const root = resolve(import.meta.dir, '../../..')
 const css = readFileSync(resolve(root, 'apps/web/src/index.css'), 'utf8')
+// The fork's colors (docs/MAGICEVERSE.md): its :root and .dark blocks lie over the ones of index.css.
+const overrides = resolve(root, 'apps/web/src/magiceverse-theme.css')
+const overrideCss = existsSync(overrides) ? readFileSync(overrides, 'utf8') : ''
 const output = resolve(root, 'apps/mobile/src/theme/tokens.gen.ts')
 const cssOutput = resolve(root, 'apps/mobile/src/theme/theme.gen.css')
 
-function block(selector: string): Map<string, string> {
-  const start = css.search(new RegExp(`^${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{`, 'm'))
-  if (start < 0) throw new Error(`No ${selector} block in index.css`)
-  const body = css.slice(css.indexOf('{', start) + 1, css.indexOf('\n}', start))
+function declarations(source: string, selector: string): Map<string, string> {
+  const start = source.search(new RegExp(`^${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{`, 'm'))
+  if (start < 0) return new Map()
+  const body = source.slice(source.indexOf('{', start) + 1, source.indexOf('\n}', start))
   return new Map([...body.matchAll(/--([\w-]+):\s*([^;]+);/g)].map(([, name, value]) => [name, value.trim()]))
+}
+
+function block(selector: string): Map<string, string> {
+  const base = declarations(css, selector)
+  if (!base.size) throw new Error(`No ${selector} block in index.css`)
+  return new Map([...base, ...declarations(overrideCss, selector)])
 }
 
 const camel = (name: string) => name.replace(/-(\w)/g, (_, char: string) => char.toUpperCase())
