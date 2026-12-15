@@ -2,7 +2,7 @@ import { createContext, useContext } from 'react'
 
 export type Theme = 'dark' | 'light'
 
-/** Account settings → Appearance → Font. `noto-sans` is the default; `system` is the operating system's UI font. */
+/** Account settings → Appearance → Font. `geist` is the default; `system` is the operating system's UI font. */
 export const FONTS = ['noto-sans', 'geist', 'inter', 'ibm-plex-sans', 'system', 'literata', 'mono'] as const
 
 /** Account settings → Appearance → Text size, smallest first. */
@@ -22,6 +22,35 @@ export interface Appearance {
   textSize: (typeof TEXT_SIZES)[number]
 }
 
+/** What a browser that has not chosen gets (`index.html` applies the same before the first paint, signed in or not). */
+export const DEFAULT_APPEARANCE: Appearance = { theme: 'system', style: 'flat', navStyle: 'floating', font: 'geist', textSize: 'default' }
+
+/** The localStorage key of each choice. A key is there only when the person chose that setting (see `lib/theme.tsx`). */
+export const APPEARANCE_KEYS = {
+  theme: 'theme',
+  style: 'orbit:style',
+  navStyle: 'orbit:nav-style',
+  font: 'orbit:font',
+  textSize: 'orbit:text-size',
+} as const satisfies Record<keyof Appearance, string>
+
+/** What the first versions saved for everyone, chosen or not: `dark`, `3d`, default navigation, Noto Sans. */
+const LEGACY_DEFAULTS: Appearance = { theme: 'dark', style: '3d', navStyle: 'default', font: 'noto-sans', textSize: 'default' }
+const MIGRATED_KEY = 'orbit:appearance-v2'
+
+/**
+ * Older versions saved all five choices on every visit, so a saved old default cannot tell "chose it" from "never
+ * chose". Once per browser, drop the values that equal the old defaults: those people get the new defaults, and any
+ * other saved value stays. `index.html` runs the same steps before the first paint; keep them in step.
+ */
+export function migrateLegacyAppearance(storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = localStorage) {
+  if (storage.getItem(MIGRATED_KEY)) return
+  for (const name of Object.keys(APPEARANCE_KEYS) as (keyof Appearance)[]) {
+    if (storage.getItem(APPEARANCE_KEYS[name]) === LEGACY_DEFAULTS[name]) storage.removeItem(APPEARANCE_KEYS[name])
+  }
+  storage.setItem(MIGRATED_KEY, '1')
+}
+
 export const ThemeContext = createContext<{
   /** The theme on screen: the chosen one, or the system's. */
   theme: Theme
@@ -30,7 +59,7 @@ export const ThemeContext = createContext<{
   toggleTheme: () => void
 }>({
   theme: 'dark',
-  appearance: { theme: 'dark', style: '3d', navStyle: 'default', font: 'noto-sans', textSize: 'default' },
+  appearance: DEFAULT_APPEARANCE,
   setAppearance: () => {},
   toggleTheme: () => {},
 })

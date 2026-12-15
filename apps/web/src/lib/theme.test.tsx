@@ -10,7 +10,8 @@ function Controls() {
     <>
       <output data-testid="theme">{theme}</output>
       <output data-testid="appearance">{JSON.stringify(appearance)}</output>
-      <button type="button" onClick={() => setAppearance({ theme: 'light', style: 'flat', navStyle: 'floating', font: 'literata', textSize: 'large' })}>change</button>
+      <button type="button" onClick={() => setAppearance({ theme: 'light', style: '3d', navStyle: 'default', font: 'literata', textSize: 'large' })}>change</button>
+      <button type="button" onClick={() => setAppearance({ theme: 'system', style: 'flat', font: 'geist' })}>pick defaults</button>
     </>
   )
 }
@@ -27,21 +28,62 @@ afterEach(() => {
   setOpenPage(null)
 })
 
+test('a browser that has not chosen gets System, Floating, Flat, Geist and the default text size, and saves nothing', () => {
+  const view = render(<ThemeProvider><Controls /></ThemeProvider>)
+  expect(view.getByTestId('appearance').textContent).toBe('{"theme":"system","style":"flat","navStyle":"floating","font":"geist","textSize":"default"}')
+  expect(document.documentElement.hasAttribute('data-flat')).toBe(true)
+  expect(document.documentElement.hasAttribute('data-floating')).toBe(true)
+  expect(document.documentElement.dataset.font).toBe('geist')
+  expect(document.documentElement.dataset.textSize).toBe('default')
+  // a visit alone is not a choice: the stored values stay empty, so a later change of the default reaches this browser
+  expect(['theme', 'orbit:style', 'orbit:nav-style', 'orbit:font', 'orbit:text-size'].map((key) => localStorage.getItem(key))).toEqual([null, null, null, null, null])
+})
+
 test('a choice is saved and applied to the page', () => {
   const view = render(<ThemeProvider><Controls /></ThemeProvider>)
-  expect(view.getByTestId('appearance').textContent).toBe('{"theme":"dark","style":"3d","navStyle":"default","font":"noto-sans","textSize":"default"}')
-  expect(document.documentElement.classList.contains('dark')).toBe(true)
-  expect(document.documentElement.dataset.font).toBe('noto-sans')
-  expect(document.documentElement.dataset.textSize).toBe('default')
 
   fireEvent.click(view.getByRole('button', { name: 'change' }))
 
   expect(view.getByTestId('theme').textContent).toBe('light')
   expect(document.documentElement.classList.contains('dark')).toBe(false)
-  expect(document.documentElement.hasAttribute('data-flat')).toBe(true)
-  expect(document.documentElement.hasAttribute('data-floating')).toBe(true)
-  expect([localStorage.getItem('theme'), localStorage.getItem('orbit:style'), localStorage.getItem('orbit:nav-style')]).toEqual(['light', 'flat', 'floating'])
+  expect(document.documentElement.hasAttribute('data-flat')).toBe(false)
+  expect(document.documentElement.hasAttribute('data-floating')).toBe(false)
+  expect(document.documentElement.dataset.font).toBe('literata')
+  expect([localStorage.getItem('theme'), localStorage.getItem('orbit:style'), localStorage.getItem('orbit:nav-style')]).toEqual(['light', '3d', 'default'])
   expect([localStorage.getItem('orbit:font'), localStorage.getItem('orbit:text-size')]).toEqual(['literata', 'large'])
+})
+
+test('a choice that equals a default stays saved, so it survives a change of the default', () => {
+  const view = render(<ThemeProvider><Controls /></ThemeProvider>)
+  fireEvent.click(view.getByRole('button', { name: 'pick defaults' }))
+  expect([localStorage.getItem('theme'), localStorage.getItem('orbit:style'), localStorage.getItem('orbit:font')]).toEqual(['system', 'flat', 'geist'])
+})
+
+test('the choices of the older versions are kept, except the values they saved for everyone', () => {
+  // an old browser saved all five values on every visit: dark, 3D, default navigation, Noto Sans, default size
+  localStorage.setItem('theme', 'dark')
+  localStorage.setItem('orbit:style', '3d')
+  localStorage.setItem('orbit:nav-style', 'default')
+  localStorage.setItem('orbit:font', 'noto-sans')
+  localStorage.setItem('orbit:text-size', 'default')
+  const untouched = render(<ThemeProvider><Controls /></ThemeProvider>)
+  expect(untouched.getByTestId('appearance').textContent).toBe('{"theme":"system","style":"flat","navStyle":"floating","font":"geist","textSize":"default"}')
+  untouched.unmount()
+
+  // a choice other than the old default is a choice: it stays, and the migration runs only once
+  localStorage.clear()
+  localStorage.setItem('theme', 'light')
+  localStorage.setItem('orbit:font', 'inter')
+  localStorage.setItem('orbit:text-size', 'large')
+  const chosen = render(<ThemeProvider><Controls /></ThemeProvider>)
+  expect(JSON.parse(chosen.getByTestId('appearance').textContent ?? '')).toEqual({ theme: 'light', style: 'flat', navStyle: 'floating', font: 'inter', textSize: 'large' })
+  chosen.unmount()
+
+  // once migrated, a saved old default is a choice: 3D picked now stays 3D
+  localStorage.setItem('theme', 'dark')
+  localStorage.setItem('orbit:style', '3d')
+  const afterwards = render(<ThemeProvider><Controls /></ThemeProvider>)
+  expect(JSON.parse(afterwards.getByTestId('appearance').textContent ?? '')).toMatchObject({ theme: 'dark', style: '3d' })
 })
 
 test('a stored font and text size are read back, and unknown ones fall back to the defaults', () => {
@@ -54,8 +96,8 @@ test('a stored font and text size are read back, and unknown ones fall back to t
   localStorage.setItem('orbit:font', 'comic-sans')
   localStorage.setItem('orbit:text-size', 'huge')
   const fallback = render(<ThemeProvider><Controls /></ThemeProvider>)
-  expect(JSON.parse(fallback.getByTestId('appearance').textContent ?? '')).toMatchObject({ font: 'noto-sans', textSize: 'default' })
-  expect(document.documentElement.dataset.font).toBe('noto-sans')
+  expect(JSON.parse(fallback.getByTestId('appearance').textContent ?? '')).toMatchObject({ font: 'geist', textSize: 'default' })
+  expect(document.documentElement.dataset.font).toBe('geist')
 })
 
 test('the system theme follows the operating system', () => {
@@ -85,6 +127,9 @@ test('the system theme follows the operating system', () => {
 
 test('a custom theme replaces the chosen theme on every page, and turning it off restores the theme', () => {
   const root = document.documentElement
+  // Dark chosen after the one-time migration of the older saved values
+  localStorage.setItem('orbit:appearance-v2', '1')
+  localStorage.setItem('theme', 'dark')
   const view = render(<ThemeProvider><Controls /></ThemeProvider>)
 
   act(() => setCustomTheme({ sidebar: '#ebe6da', selected: '#d9d1bf', accent: '#c2410c', chat: '#f7f4ec' }))
