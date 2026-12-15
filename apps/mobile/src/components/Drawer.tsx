@@ -570,7 +570,7 @@ function Tile({ icon, active, pressed, tone }: { icon: IconName; active: boolean
   const edge = active
     ? dark ? mix(colors.primary, 0.6, cssColors.black) : mix(colors.primary, 0.45, cssColors.white)
     : dark ? alpha(cssColors.white, 0.05) : alpha(cssColors.black, 0.22)
-  const icon_ = active ? (dark ? cssColors.white : colors.primary) : dark ? (tone === 'brand' ? colors.sidebarTintForeground : NEUTRAL_TILE_ICON_DARK) : colors.sidebarNav
+  const icon_ = active ? (dark ? colors.primaryForeground : colors.primary) : dark ? (tone === 'brand' ? colors.sidebarTintForeground : NEUTRAL_TILE_ICON_DARK) : colors.sidebarNav
   return (
     <View
       className={`size-[30px] items-center justify-center rounded-[10px] border ${className}`}

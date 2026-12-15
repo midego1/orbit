@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 
 // The fork's colors (docs/MAGICEVERSE.md). These checks keep the promises of `magiceverse-theme.css`: it only
-// re-declares tokens of index.css, it is the same palette on mobile, and the pairs the app draws stay readable (WCAG AA).
+// re-declares tokens of index.css, it is the same palette on mobile, and the pairs listed below (and only those) are
+// at least WCAG AA. A pair that the app draws and that is not listed here is not checked.
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
 const theme = read('./magiceverse-theme.css')
 const base = read('./index.css')
@@ -17,30 +18,35 @@ function block(source: string, selector: string): Map<string, string> {
 const light = block(theme, ':root')
 const dark = block(theme, '.dark')
 
-const hex = (value: string) => [1, 3, 5].map((i) => Number.parseInt(value.slice(i, i + 2), 16)) as [number, number, number]
+type Channels = [number, number, number]
+const hex = (value: string) => [1, 3, 5].map((i) => Number.parseInt(value.slice(i, i + 2), 16)) as Channels
+const toHex = (channels: Channels) => '#' + channels.map((c) => c.toString(16).padStart(2, '0')).join('')
 
-/** A token's color as hex channels; `rgb(… / a%)` is laid over `under`, a hex color. */
-function rgb(value: string, under: string): [number, number, number] {
-  if (value.startsWith('#')) return hex(value)
-  const match = /^rgb\((\d+) (\d+) (\d+)(?: \/ (\d+)%)?\)$/.exec(value)
-  if (!match) throw new Error(`Unsupported color ${value}`)
-  const alpha = Number(match[4] ?? 100) / 100
-  const behind = hex(under)
-  return [1, 2, 3].map((i) => Math.round(alpha * Number(match[i]) + (1 - alpha) * behind[i - 1]!)) as [number, number, number]
+/** `alpha` of `front` laid over `back` (hex colors), as hex. */
+const over = (front: string, back: string, alpha: number) => {
+  const [f, b] = [hex(front), hex(back)]
+  return toHex(f.map((c, i) => Math.round(alpha * c + (1 - alpha) * b[i]!)) as Channels)
 }
 
-function luminance([r, g, b]: [number, number, number]): number {
-  const [lr, lg, lb] = [r, g, b].map((channel) => {
+/** A token as a solid hex color: `rgb(… / a%)` is laid over the `under` token (a hex color). */
+function solid(tokens: Map<string, string>, name: string, under = 'background'): string {
+  const value = tokens.get(name)!
+  if (value.startsWith('#')) return value
+  const match = /^rgb\((\d+) (\d+) (\d+)(?: \/ (\d+)%)?\)$/.exec(value)
+  if (!match) throw new Error(`Unsupported color ${value}`)
+  return over(toHex([Number(match[1]), Number(match[2]), Number(match[3])]), tokens.get(under)!, Number(match[4] ?? 100) / 100)
+}
+
+function luminance(color: string): number {
+  const [lr, lg, lb] = hex(color).map((channel) => {
     const c = channel / 255
     return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
   })
   return 0.2126 * lr! + 0.7152 * lg! + 0.0722 * lb!
 }
 
-function contrast(tokens: Map<string, string>, foreground: string, background: string): number {
-  const back = rgb(tokens.get(background)!, '#000000')
-  const fore = rgb(tokens.get(foreground)!, '#' + back.map((c) => c.toString(16).padStart(2, '0')).join(''))
-  const [high, low] = [luminance(fore), luminance(back)].sort((a, b) => b - a)
+function ratio(a: string, b: string): number {
+  const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x)
   return (high! + 0.05) / (low! + 0.05)
 }
 
@@ -59,54 +65,113 @@ describe('magiceverse theme', () => {
     expect(main.indexOf("import './magiceverse-theme.css'")).toBeGreaterThan(main.indexOf("import './index.css'"))
   })
 
-  test('the mobile tokens carry the same primary, background and foreground', () => {
+  test('the mobile tokens carry the same colors', () => {
     const generated = read('../../mobile/src/theme/tokens.gen.ts')
     const [lightPart, darkPart] = generated.split('export const dark')
+    const camel = (name: string) => name.replace(/-(\w)/g, (_, char: string) => char.toUpperCase())
     for (const [part, tokens] of [[lightPart!, light], [darkPart!, dark]] as const) {
-      for (const [name, key] of [['primary', 'primary'], ['background', 'background'], ['foreground', 'foreground'], ['primary-foreground', 'primaryForeground']] as const) {
-        expect(part).toContain(`"${key}": "${tokens.get(name)}"`)
+      for (const name of ['primary', 'primary-foreground', 'background', 'foreground', 'ring', 'sidebar', 'sidebar-popover', 'sidebar-accent']) {
+        expect(part).toContain(`"${camel(name)}": "${tokens.get(name)}"`)
       }
     }
   })
 
-  const pairs: [string, string, number][] = [
-    ['foreground', 'background', 4.5],
-    ['card-foreground', 'card', 4.5],
-    ['popover-foreground', 'popover', 4.5],
-    ['primary-foreground', 'primary', 4.5],
-    ['primary', 'background', 4.5],
-    ['primary', 'card', 4.5],
-    ['primary', 'muted', 4.5],
-    ['primary', 'accent', 4.5],
-    ['muted-foreground', 'background', 4.5],
-    ['muted-foreground', 'muted', 4.5],
-    ['muted-foreground', 'accent', 4.5],
-    ['secondary-foreground', 'secondary', 4.5],
-    ['accent-foreground', 'accent', 4.5],
-    ['sidebar-foreground', 'sidebar', 4.5],
-    ['sidebar-nav', 'sidebar', 4.5],
-    ['sidebar-nav-muted', 'sidebar', 4.5],
-    ['sidebar-nav', 'sidebar-accent', 4.5],
-    ['sidebar-nav-active', 'sidebar-accent', 4.5],
-    ['sidebar-primary-foreground', 'sidebar-primary', 4.5],
-    // focus rings: 3:1 against the surface they sit on (WCAG 1.4.11)
-    ['ring', 'background', 3],
-    ['ring', 'card', 3],
-    ['sidebar-ring', 'sidebar', 3],
+  // Text on a surface: 4.5:1 (WCAG 1.4.3). [foreground token, background token]
+  const text: [string, string][] = [
+    ['foreground', 'background'],
+    ['card-foreground', 'card'],
+    ['popover-foreground', 'popover'],
+    ['foreground', 'sidebar-popover'],
+    ['muted-foreground', 'sidebar-popover'],
+    ['primary-foreground', 'primary'],
+    ['primary', 'background'],
+    ['primary', 'card'],
+    ['primary', 'popover'],
+    ['primary', 'muted'],
+    ['primary', 'accent'],
+    ['muted-foreground', 'background'],
+    ['muted-foreground', 'card'],
+    ['muted-foreground', 'muted'],
+    ['muted-foreground', 'accent'],
+    ['secondary-foreground', 'secondary'],
+    ['accent-foreground', 'accent'],
+    ['sidebar-foreground', 'sidebar'],
+    ['sidebar-nav', 'sidebar'],
+    ['sidebar-nav-muted', 'sidebar'],
+    ['sidebar-nav', 'sidebar-accent'],
+    ['sidebar-nav-active', 'sidebar-accent'],
+    ['sidebar-primary-foreground', 'sidebar-primary'],
+    ['sidebar-primary', 'sidebar'],
   ]
+  // The focus border (`border-ring`, solid) against the surface it sits on: 3:1 (WCAG 1.4.11). The 3px `ring-ring/50`
+  // that components draw around it is not counted: it is under 3:1 alone and only adds to the border.
+  const surfaces = ['background', 'card', 'popover', 'muted', 'accent', 'secondary']
+  // The primary as a translucent fill under `text-primary` (chips, mentions, badges): [alpha %, surfaces]
+  const tints: Record<string, [number, string[]][]> = {
+    light: [[10, ['background', 'card', 'popover']], [12, ['background', 'card']], [15, ['background', 'card']]],
+    dark: [[10, ['background', 'card', 'popover']], [20, ['background', 'card', 'popover']]],
+  }
+
   for (const [mode, tokens] of [['light', light], ['dark', dark]] as const) {
-    test.each(pairs)(`${mode}: --%s on --%s is at least %p:1`, (foreground, background, minimum) => {
-      expect(contrast(tokens, foreground, background)).toBeGreaterThanOrEqual(minimum)
+    describe(mode, () => {
+      test.each(text)('--%s on --%s is at least 4.5:1', (foreground, background) => {
+        expect(ratio(solid(tokens, foreground, background), solid(tokens, background))).toBeGreaterThanOrEqual(4.5)
+      })
+
+      test.each(surfaces)('the focus border (--ring) on --%s is at least 3:1', (surface) => {
+        expect(ratio(solid(tokens, 'ring'), solid(tokens, surface))).toBeGreaterThanOrEqual(3)
+      })
+
+      test('the focus border of the sidebar (--sidebar-ring) on --sidebar is at least 3:1', () => {
+        expect(ratio(solid(tokens, 'sidebar-ring'), solid(tokens, 'sidebar'))).toBeGreaterThanOrEqual(3)
+      })
+
+      test('the button hover (--primary at 80%) keeps its text at 4.5:1', () => {
+        for (const surface of ['background', 'card', 'popover']) {
+          const hover = over(solid(tokens, 'primary'), solid(tokens, surface), 0.8)
+          expect(ratio(solid(tokens, 'primary-foreground'), hover)).toBeGreaterThanOrEqual(4.5)
+        }
+      })
+
+      test('text-primary on its own translucent fill is at least 4.5:1', () => {
+        for (const [percent, surfaceNames] of tints[mode]!) {
+          for (const surface of surfaceNames) {
+            const fill = over(solid(tokens, 'primary'), solid(tokens, surface), percent / 100)
+            expect(ratio(solid(tokens, 'primary'), fill)).toBeGreaterThanOrEqual(4.5)
+          }
+        }
+      })
+
+      test('the text of the bulk-selection bar (--foreground on --primary at 12% and 25% over a popover) is at least 4.5:1', () => {
+        for (const percent of [12, 25]) {
+          const fill = over(solid(tokens, 'primary'), solid(tokens, 'popover'), percent / 100)
+          expect(ratio(solid(tokens, 'foreground'), fill)).toBeGreaterThanOrEqual(4.5)
+        }
+      })
     })
   }
 
-  test('the primary on its own 10% tint stays readable', () => {
-    for (const tokens of [light, dark]) {
-      const back = rgb(tokens.get('background')!, '#000000')
-      const primary = rgb(tokens.get('primary')!, '#000000')
-      const tint = back.map((c, i) => Math.round(0.1 * primary[i]! + 0.9 * c)) as [number, number, number]
-      const [high, low] = [luminance(primary), luminance(tint)].sort((a, b) => b - a)
-      expect((high! + 0.05) / (low! + 0.05)).toBeGreaterThanOrEqual(4.5)
+  test('dark --primary-foreground is ink: no source puts it, or white, on a translucent or dark-mode primary', () => {
+    const files: string[] = []
+    const walk = (directory: string) => {
+      for (const entry of readdirSync(new URL(directory, import.meta.url), { withFileTypes: true })) {
+        if (entry.isDirectory()) walk(`${directory}${entry.name}/`)
+        else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) files.push(`${directory}${entry.name}`)
+      }
     }
+    walk('./')
+    const offenders: string[] = []
+    for (const file of files) {
+      for (const [, classes] of read(file).matchAll(/["'`]([^"'`\n]*(?:bg-primary)[^"'`\n]*)["'`]/g)) {
+        const tokens = classes!.split(/\s+/)
+        // a translucent fill (not a hover or pressed state, which the hover test above covers) with primary-foreground on it
+        const translucent = tokens.some((token) => /^(dark:)?bg-primary\/\d+$/.test(token))
+        const foreground = tokens.some((token) => /^(dark:)?text-primary-foreground$/.test(token))
+        // white text on the primary in dark mode
+        const darkWhite = tokens.some((token) => /^dark:[^ ]*bg-primary$/.test(token)) && tokens.some((token) => /^dark:[^ ]*text-white$/.test(token))
+        if ((translucent && foreground) || darkWhite) offenders.push(`${file}: ${classes!.slice(0, 120)}`)
+      }
+    }
+    expect(offenders).toEqual([])
   })
 })

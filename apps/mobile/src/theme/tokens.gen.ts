@@ -20,7 +20,7 @@ export const light = {
   "mutedForeground": "#5b5563",
   "popover": "#ffffff",
   "popoverForeground": "#1a1420",
-  "primary": "#c72266",
+  "primary": "#b31c5b",
   "primaryForeground": "#ffffff",
   "ring": "#ea357d",
   "secondary": "#f3eff5",
@@ -35,11 +35,11 @@ export const light = {
   "sidebarNavActive": "#1a1420",
   "sidebarNavMuted": "#686170",
   "sidebarPopover": "#ffffff",
-  "sidebarPrimary": "#c72266",
+  "sidebarPrimary": "#b31c5b",
   "sidebarPrimaryForeground": "#ffffff",
   "sidebarRing": "#ea357d",
-  "sidebarTint": "#c72266",
-  "sidebarTintForeground": "#c72266",
+  "sidebarTint": "#b31c5b",
+  "sidebarTintForeground": "#b31c5b",
   "sidebarWash": "rgba(0, 0, 0, 0)"
 } as const
 
@@ -62,9 +62,9 @@ export const dark = {
   "mutedForeground": "#b3aabb",
   "popover": "#231b29",
   "popoverForeground": "#f4f1f6",
-  "primary": "#ee5590",
+  "primary": "#f27aa7",
   "primaryForeground": "#1a1420",
-  "ring": "#ee5590",
+  "ring": "#ea357d",
   "secondary": "#2a2130",
   "secondaryForeground": "#f4f1f6",
   "sidebar": "#1a1420",
@@ -76,13 +76,13 @@ export const dark = {
   "sidebarNav": "#c9bfd0",
   "sidebarNavActive": "#f4f1f6",
   "sidebarNavMuted": "#9d93a6",
-  "sidebarPopover": "#291d20",
-  "sidebarPrimary": "#ee5590",
+  "sidebarPopover": "#301e2e",
+  "sidebarPrimary": "#f27aa7",
   "sidebarPrimaryForeground": "#1a1420",
-  "sidebarRing": "#ee5590",
+  "sidebarRing": "#ea357d",
   "sidebarTint": "#f28ab4",
   "sidebarTintForeground": "#f7b3ce",
-  "sidebarWash": "rgba(238, 85, 144, 0.09)"
+  "sidebarWash": "rgba(242, 122, 167, 0.09)"
 } as const satisfies Record<keyof typeof light, string>
 
 export const radius = {
