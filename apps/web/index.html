@@ -19,14 +19,22 @@
         var viewportMeta = document.querySelector('meta[name="viewport"]')
         if (viewportMeta) viewportMeta.content += ', maximum-scale=1'
       }
-      // Apply the stored appearance before first paint (default: dark) to avoid a light flash. lib/theme.tsx owns it later.
-      var theme = localStorage.getItem('theme')
+      // Apply the stored appearance before first paint to avoid a flash. lib/theme.tsx owns it later and has the same
+      // defaults (DEFAULT_APPEARANCE: System, Flat, Floating, Geist, Default); a key is saved only when it was chosen.
       var root = document.documentElement
-      root.classList.toggle('dark', theme === 'system' ? matchMedia('(prefers-color-scheme: dark)').matches : theme !== 'light')
-      root.toggleAttribute('data-flat', localStorage.getItem('orbit:style') === 'flat')
-      root.toggleAttribute('data-floating', localStorage.getItem('orbit:nav-style') === 'floating')
-      root.dataset.font = localStorage.getItem('orbit:font') || 'noto-sans'
-      root.dataset.textSize = localStorage.getItem('orbit:text-size') || 'default'
+      var saved = function (key) { return localStorage.getItem(key) }
+      // Older versions saved every value on each visit: drop the ones that equal the old defaults, once (migrateLegacyAppearance).
+      if (!saved('orbit:appearance-v2')) {
+        var legacy = { 'theme': 'dark', 'orbit:style': '3d', 'orbit:nav-style': 'default', 'orbit:font': 'noto-sans', 'orbit:text-size': 'default' }
+        for (var key in legacy) if (saved(key) === legacy[key]) localStorage.removeItem(key)
+        localStorage.setItem('orbit:appearance-v2', '1')
+      }
+      var theme = saved('theme')
+      root.classList.toggle('dark', theme === 'dark' || (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches))
+      root.toggleAttribute('data-flat', saved('orbit:style') !== '3d')
+      root.toggleAttribute('data-floating', saved('orbit:nav-style') !== 'default')
+      root.dataset.font = saved('orbit:font') || 'geist'
+      root.dataset.textSize = saved('orbit:text-size') || 'default'
     </script>
   </head>
   <body>

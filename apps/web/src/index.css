@@ -172,7 +172,7 @@
 
 /* Account settings → Appearance → Font (lib/theme.tsx puts [data-font] on <html>; the font tiles set it too) */
 :root {
-    --font-ui: 'Noto Sans Variable', sans-serif;
+    --font-ui: 'Geist Variable', sans-serif;
 }
 [data-font='noto-sans'] {
     --font-ui: 'Noto Sans Variable', sans-serif;

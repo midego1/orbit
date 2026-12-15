@@ -1,6 +1,6 @@
 import type { TextStyle } from 'react-native'
 
-/** Settings → Appearance → Font, as on the web. `noto-sans` is the default; `system` is the device's UI font. */
+/** Settings → Appearance → Font, as on the web. `geist` is the default (`DEFAULT_APPEARANCE`); `system` is the device's UI font. */
 export const FONTS = ['noto-sans', 'geist', 'inter', 'ibm-plex-sans', 'system', 'literata', 'mono'] as const
 export type FontChoice = (typeof FONTS)[number]
 

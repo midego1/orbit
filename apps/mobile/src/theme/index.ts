@@ -17,7 +17,8 @@ import {
 import { storage } from '../storage'
 import { loadFont } from './font-files'
 import { dark, light } from './tokens.gen'
-import { FONTS, type FontChoice, TEXT_SCALE, TEXT_SIZES, type TextSize } from './typography'
+import { DEFAULT_APPEARANCE, resolveAppearance } from './appearance-defaults'
+import { type FontChoice, TEXT_SCALE, type TextSize } from './typography'
 
 export type ColorName = keyof typeof light
 export type Colors = Record<ColorName, string>
@@ -65,11 +66,12 @@ const TEXT_SIZE_KEY = 'orbit.textSize'
 let preference: Scheme | null = null
 /** The web's Appearance → Style: `3d` buttons rest on a raised edge, `flat` ones have none. */
 export type ButtonStyle = '3d' | 'flat'
-let buttonStyle: ButtonStyle = '3d'
+let buttonStyle: ButtonStyle = DEFAULT_APPEARANCE.style
 /** Settings → Appearance → Custom or Per app. `null` is the chosen Light, System or Dark. */
 let customTheme: CustomThemeChoice = null
 /** The part of the app that is open, for Per app (`setOpenPage`). */
 let section: AppSection | null = null
+/** Noto Sans until `loadAppearance` has loaded the chosen font (the root layout shows nothing before that). */
 let font: FontChoice = 'noto-sans'
 let textSize: TextSize = 'default'
 const listeners = new Set<() => void>()
@@ -87,9 +89,13 @@ export function setSchemePreference(scheme: Scheme | null) {
   void (scheme ? storage.set(SCHEME_KEY, scheme) : storage.remove(SCHEME_KEY))
 }
 
-export function setButtonStyle(style: ButtonStyle) {
+function applyButtonStyle(style: ButtonStyle) {
   buttonStyle = style
   listeners.forEach((listener) => listener())
+}
+
+export function setButtonStyle(style: ButtonStyle) {
+  applyButtonStyle(style)
   void storage.set(STYLE_KEY, style)
 }
 
@@ -115,35 +121,44 @@ export function setOpenPage(pathname: string) {
 }
 
 /** Loads the font's files first, so that no text shows in a font that is not there yet. */
-export async function setFont(choice: FontChoice) {
+async function applyFont(choice: FontChoice) {
   await loadFont(choice)
   font = choice
   listeners.forEach((listener) => listener())
-  void (choice === 'noto-sans' ? storage.remove(FONT_KEY) : storage.set(FONT_KEY, choice))
+}
+
+/** Saves the choice, also Geist, the default: the saved font stays when the default changes. */
+export async function setFont(choice: FontChoice) {
+  await applyFont(choice)
+  void storage.set(FONT_KEY, choice)
 }
 
 /** Scales text, spacing and icons together, as the web's root font size does: Tailwind spacing is `--spacing` steps. */
-export function setTextSize(size: TextSize) {
+function applyTextSize(size: TextSize) {
   textSize = size
   const step = 4 * TEXT_SCALE[size]
   for (const theme of Uniwind.themes) Uniwind.updateCSSVariables(theme, { '--spacing': Platform.OS === 'web' ? `${step}px` : step })
   listeners.forEach((listener) => listener())
-  void (size === 'default' ? storage.remove(TEXT_SIZE_KEY) : storage.set(TEXT_SIZE_KEY, size))
 }
 
-/** Reads the stored choices once at startup. */
+export function setTextSize(size: TextSize) {
+  applyTextSize(size)
+  void storage.set(TEXT_SIZE_KEY, size)
+}
+
+/** Reads the stored choices once at startup. What is not saved follows `DEFAULT_APPEARANCE`. */
 export async function loadAppearance(): Promise<void> {
   const read = (key: string) => storage.get(key).catch(() => null)
   const [scheme, style, storedTheme, storedFont, storedSize] = await Promise.all([read(SCHEME_KEY), read(STYLE_KEY), read(CUSTOM_THEME_KEY), read(FONT_KEY), read(TEXT_SIZE_KEY)])
-  if (scheme === 'light' || scheme === 'dark') setSchemePreference(scheme)
-  if (style === 'flat') setButtonStyle(style)
+  const choices = resolveAppearance({ scheme, style, font: storedFont, textSize: storedSize })
+  // the style, font and text size are applied without saving: a default must not turn into a choice
+  if (choices.scheme) setSchemePreference(choices.scheme)
+  applyButtonStyle(choices.style)
   const theme = storedTheme ? parseCustomThemeChoice(storedTheme) : null
   if (theme) setCustomTheme(theme)
-  const storedChoice = FONTS.find((choice) => choice === storedFont)
   // a font that does not load leaves Noto Sans
-  if (storedChoice) await setFont(storedChoice).catch(() => {})
-  const size = TEXT_SIZES.find((choice) => choice === storedSize)
-  if (size) setTextSize(size)
+  await applyFont(choices.font).catch(() => {})
+  applyTextSize(choices.textSize)
 }
 
 /** The saved choice, for Appearance: it shows which card is on, whatever screen is open. */
