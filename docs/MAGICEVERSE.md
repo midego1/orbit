@@ -15,7 +15,7 @@ the fork adds only the files named here.
 
 ## Image
 
-`.github/workflows/magiceverse-build.yml` runs on Boat CI. It tests and builds upstream's `Dockerfile` for
+`.github/workflows/magiceverse-build.yml` runs on GitHub's own machines. It tests and builds upstream's `Dockerfile` for
 `linux/amd64` and `linux/arm64`, smoke-tests the amd64 image (`deploy/smoke.sh`), and pushes it to
 `ghcr.io/midego1/orbit` with `GITHUB_TOKEN` only.
 
@@ -99,12 +99,10 @@ Limits:
 
 ## Runners
 
-Every job of the `magiceverse-*` workflows runs on Boat CI (`boat` for the tests and images, `boat-small` for the
-sync's git and API steps), never on GitHub-hosted or self-hosted runners. Upstream's `image.yml` and `testflight.yml`
-are still in the tree and use GitHub-hosted runners: they run only on `main` or by hand, and should be turned off
-(repository settings, item 6). If a job stays queued, Boat CI is not available for this
-repository: install the Boat CI GitHub App for the `midego1` account (with access to `midego1/orbit`), then run the
-job again.
+Every job of the `magiceverse-*` workflows runs on GitHub's own machines (`ubuntu-latest`), which are free for a public
+repository. Never use a self-hosted runner here: a pull request from a fork would run anyone's code on it. Upstream's
+`image.yml` and `testflight.yml` are still in the tree: they run only on `main` or by hand, and should be turned off
+(repository settings, item 6).
 
 ## Web tests that fail upstream
 
@@ -148,10 +146,9 @@ The workflows assume these settings of `midego1/orbit`. They are not in the repo
    and auto-merge stays off. Without it the sync opens the issue with the branch instead.
 6. **Turn off upstream's workflows:** `gh workflow disable image.yml --repo midego1/orbit` (Actions → Container image
    → Disable workflow), and the same for `testflight.yml` if it shows up. Otherwise a manual run of upstream's
-   `Container image` would push `ghcr.io/midego1/orbit:latest` and others from a GitHub-hosted runner without these
-   checks.
+   `Container image` would push `ghcr.io/midego1/orbit:latest` and others without these checks.
 7. **Outside pull requests:** Settings → Actions → General → Approval for running fork pull request workflows →
-   **Require approval for all external contributors** (they would run on Boat CI).
+   **Require approval for all external contributors**.
 8. Optional: Settings → Actions → General → Actions permissions → allow only selected actions and require actions to
    be pinned to a full-length commit SHA. Upstream's own workflows pin by tag, so they would not run (they should be
    off anyway, see 6).

@@ -5,7 +5,8 @@ name: Magiceverse build
 # - a tag `mv-*` on a commit of `magiceverse`: tags `<the tag>` and `magiceverse-<version>-<short sha>` (`magiceverse`
 #   does not move). A tag on a commit that is not on `magiceverse` publishes nothing.
 # A pull request into `magiceverse` and a manual run test and build the image, but push nothing.
-# Runners: Boat CI only. Upstream's image.yml and testflight.yml run only on `main`, which this fork leaves alone.
+# Runners: GitHub's own, free for a public repository; never a self-hosted one.
+# Upstream's image.yml and testflight.yml run only on `main`, which this fork leaves alone.
 on:
   push:
     branches: [magiceverse]
@@ -34,7 +35,7 @@ jobs:
     name: publish image
     if: github.event_name == 'push'
     needs: checks
-    runs-on: boat
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read

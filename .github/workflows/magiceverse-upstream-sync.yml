@@ -32,7 +32,7 @@ env:
 
 jobs:
   merge:
-    runs-on: boat-small
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write # pushes the sync branch, never magiceverse
@@ -93,7 +93,7 @@ jobs:
   pull-request:
     needs: [merge, checks]
     if: needs.merge.outputs.state == 'merged' && needs.checks.result == 'success'
-    runs-on: boat-small
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       pull-requests: write # opens or updates the sync pull request
@@ -162,7 +162,7 @@ jobs:
       || needs.merge.outputs.state == 'push-failed'
       || (needs.merge.outputs.state == 'merged' && needs.checks.result == 'failure')
       || needs.pull-request.result == 'failure')
-    runs-on: boat-small
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       issues: write # opens or updates the sync issue
