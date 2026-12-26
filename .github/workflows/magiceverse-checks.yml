@@ -40,7 +40,9 @@ jobs:
           POSTGRES_DB: orbit
         ports:
           - 15432:5432
+        # In memory: every test makes and migrates a database, which is very slow on the disk of GitHub's machines.
         options: >-
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -U orbit -d orbit"
           --health-interval 2s
           --health-timeout 5s
