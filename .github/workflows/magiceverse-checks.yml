@@ -26,7 +26,7 @@ env:
 jobs:
   server:
     name: server (Go, SQLite and Postgres)
-    runs-on: boat
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
@@ -40,7 +40,9 @@ jobs:
           POSTGRES_DB: orbit
         ports:
           - 15432:5432
+        # In memory: every test makes and migrates a database, which is very slow on the disk of GitHub's machines.
         options: >-
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -U orbit -d orbit"
           --health-interval 2s
           --health-timeout 5s
@@ -74,7 +76,11 @@ jobs:
       - name: go vet
         run: go vet ./server/...
       - name: go test (SQLite and Postgres)
-        run: go test -p 2 ./server/...
+        # The tests' SQLite files are in memory too, for the same reason as Postgres; Go builds on the disk.
+        run: |
+          export GOTMPDIR="$RUNNER_TEMP" TMPDIR=/dev/shm/orbit
+          mkdir -p "$TMPDIR"
+          go test -p 2 ./server/...
       - name: The OpenAPI document and the generated client are up to date (just api-check)
         run: |
           first=$(mktemp -d)
@@ -90,7 +96,7 @@ jobs:
 
   web:
     name: web, packages and mobile
-    runs-on: boat
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: read
@@ -130,7 +136,7 @@ jobs:
   image:
     name: image (amd64 build and smoke test)
     if: inputs.image
-    runs-on: boat
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: read

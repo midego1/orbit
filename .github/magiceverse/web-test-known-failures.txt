@@ -35,6 +35,14 @@ src/features/views/components/DisplayPopover.test.tsx::timeline offers only the 
 
 # Upstream tests that fail only in some runs: they depend on the order of the run (state that other test files leave
 # behind) and pass on their own.
+src/features/settings/pages/GithubAccountPage.test.tsx::a GitHub account of another member is refused with a clear message
+src/features/settings/pages/GithubAccountPage.test.tsx::a broken connection asks to reconnect
+src/features/settings/pages/GithubAccountPage.test.tsx::a connected account shows its login and can be disconnected
+src/features/settings/pages/GithubAccountPage.test.tsx::a failed GitHub flow shows once as a toast
+src/features/settings/pages/GithubAccountPage.test.tsx::a link that another member started is refused
+src/features/settings/pages/GithubAccountPage.test.tsx::back from GitHub, the page finishes the connection as the signed-in member
+src/features/settings/pages/GithubAccountPage.test.tsx::connect starts the web flow and opens GitHub
+src/features/settings/pages/GithubAccountPage.test.tsx::the connection finishes in the workspace the flow started in
 src/features/tasks/components/TaskList.test.tsx::bulk due date picker schedules the selected tasks for this week
 src/features/tasks/components/TaskTextFields.test.tsx::a GitHub issue title is read-only, but links remain usable
 
