@@ -80,7 +80,7 @@ jobs:
         run: |
           export GOTMPDIR="$RUNNER_TEMP" TMPDIR=/dev/shm/orbit
           mkdir -p "$TMPDIR"
-          go test -p 4 ./server/...
+          go test -p 2 ./server/...
       - name: The OpenAPI document and the generated client are up to date (just api-check)
         run: |
           first=$(mktemp -d)
